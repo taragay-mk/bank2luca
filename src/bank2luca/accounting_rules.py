@@ -93,6 +93,8 @@ EXPLICIT_VIRMAN_KEYWORDS: tuple[str, ...] = (
     "hesap arasi",
     "hesaplar arasi",
     "kendi hesab",
+    "sirket hesabina",
+    "hesaplarim arasinda",
 )
 
 
@@ -118,7 +120,14 @@ def _has_third_party_iban(
     ibans = extract_ibans(text)
     if not ibans or chart is None or len(chart) == 0:
         return False
-    return any(match_bank_by_iban(iban, chart) is None for iban in ibans)
+    open_102 = chart.leaf_accounts("102")
+    for iban in ibans:
+        if match_bank_by_iban(iban, chart) is not None:
+            continue
+        if _pick_102_by_account_suffix(iban[-12:], open_102) is not None:
+            continue
+        return True
+    return False
 
 
 def is_self_company_virman_text(
@@ -162,12 +171,14 @@ def _match_virman_by_bank_code(
     description: str,
     open_102: list[AccountInfo],
     target_curr: str,
+    *,
+    allow_bank_name: bool = False,
 ) -> MatchDecision | None:
     bank_tokens: set[str] = set()
     tcmb_token = extract_tcmb_bank_token(description)
     if tcmb_token:
         bank_tokens.add(tcmb_token)
-    elif _has_explicit_virman_keyword(description):
+    elif allow_bank_name or _has_explicit_virman_keyword(description):
         bank_tokens.update(find_bank_keys_in_text(description))
     if not bank_tokens:
         return None
@@ -259,7 +270,7 @@ def match_self_company_virman(
 
     # (b) Açıklamada kendi başka 102.* IBAN'ımız veya hesap no sonekimiz eşleşiyorsa
     for iban in extract_ibans(row.description):
-        hit = match_bank_by_iban(iban, chart)
+        hit = match_bank_by_iban(iban, chart) or _pick_102_by_account_suffix(iban[-12:], open_102)
         if hit is not None and hit.code != bank_account_code:
             return MatchDecision(
                 account_code=hit.code,
@@ -295,7 +306,12 @@ def match_self_company_virman(
         chart=chart,
     ):
         return None
-    return _match_virman_by_bank_code(row.description, open_102, target_curr)
+    return _match_virman_by_bank_code(
+        row.description,
+        open_102,
+        target_curr,
+        allow_bank_name=bool(own_company_name),
+    )
 
 
 FORBIDDEN_770_PERSONNEL_WORDS = (
