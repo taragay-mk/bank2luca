@@ -250,13 +250,22 @@ class ChartOfAccounts:
         target_curr = (preferred_currency or "").upper().strip()
         if not folded_query:
             return self.leaf_accounts()[:limit]
-        tokens = [tok for tok in folded_query.split() if len(tok) > 1]
+        raw_tokens = [tok for tok in folded_query.split() if len(tok) > 1]
+        exp_tokens = set(expand_counterpart_tokens(strip_counterpart_noise(query)))
         scored: list[tuple[int, AccountInfo]] = []
         for acc in self.leaf_accounts():
             haystack = fold_turkish(f"{acc.code} {acc.name}")
-            score = (
-                100 if folded_query in haystack else sum(10 for tok in tokens if tok in haystack)
-            )
+            if folded_query in haystack:
+                score = 100
+            else:
+                acc_exp = expand_counterpart_tokens(acc.name)
+                acc_exp_set = set(acc_exp)
+                exp_hits = exp_tokens & acc_exp_set
+                score = len(exp_hits) * 15
+                if acc_exp and len(acc_exp[0]) >= 4 and acc_exp[0] in exp_tokens:
+                    score += 35
+                if score == 0:
+                    score = sum(10 for tok in raw_tokens if tok in haystack)
             if score == 0:
                 continue
             if target_curr and target_curr != "TRY":
@@ -318,7 +327,8 @@ class ChartOfAccounts:
         for acc in self.leaf_accounts():
             if not acc.code.startswith(COUNTERPART_PREFIXES):
                 continue
-            acc_tokens = set(expand_counterpart_tokens(acc.name))
+            acc_ordered = expand_counterpart_tokens(acc.name)
+            acc_tokens = set(acc_ordered)
             if not acc_tokens:
                 continue
             hits = desc_tokens & acc_tokens
@@ -334,12 +344,25 @@ class ChartOfAccounts:
             if not hits:
                 continue
             needed = len(acc_tokens)
-            # Güvenli eşik: tüm ayırt edici token'lar (>=2 veya tek uzun token >=6 harf) eşleşmeli.
+            lead_tok = acc_ordered[0]
+            # Güvenli eşik: tam eşleşme, %75 kısmi veya marka kökü + >=3 token + >=%50 eşleşme.
             full_match = hit_count == needed and (needed >= 2 or len(next(iter(hits))) >= 6)
             high_partial = needed >= 3 and hit_count >= 2 and (hit_count / needed) >= 0.75
-            if not (full_match or high_partial):
+            lead_brand_match = (
+                needed >= 4
+                and len(lead_tok) >= 4
+                and lead_tok in hits
+                and hit_count >= 3
+                and (hit_count / needed) >= 0.50
+            )
+            if not (full_match or high_partial or lead_brand_match):
                 continue
-            score = len(hits) * 25 + prefix_hit * 15 + (20 if full_match else 0)
+            score = (
+                len(hits) * 25
+                + prefix_hit * 15
+                + (20 if full_match else 0)
+                + (15 if lead_tok in hits else 0)
+            )
             if (direction == "in" and acc.code.startswith("120")) or (
                 direction == "out" and acc.code.startswith("320")
             ):

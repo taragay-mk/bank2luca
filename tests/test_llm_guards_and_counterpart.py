@@ -323,3 +323,38 @@ def test_leading_ucret_try_uz_fee_and_generic_trade_stop_words() -> None:
         reason="genel kisaltmalar benziyor",
     )
     assert _validate_post_llm_decision(cari_row, bad_cari, chart) is None
+
+
+def test_abbreviated_long_registry_name_matches_320_over_159_and_ranks_first() -> None:
+    """`İBAN MERKEZ NEZDİNDEKİ ... NAK.İNŞ.TURZ.` uzun unvanlı `320.*` hesabını bulur."""
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(
+                code="159.01.0001",
+                name=(
+                    "ORNEKMAVI PETROL NAKLİYE İNŞAAT TURİZM GIDA DEMİR ÇELİK "
+                    "SANAYİ VE TİCARET LİMİTED ŞİRKETİ"
+                ),
+            ),
+            AccountInfo(
+                code="320.01.0001",
+                name=(
+                    "ORNEKMAVI PETROL NAKLİYE İNŞAAT TURİZM GIDA DEMİR ÇELİK "
+                    "SANAYİ VE TİCARET LİMİTED ŞİRKETİ"
+                ),
+            ),
+            AccountInfo(
+                code="320.02.0001",
+                name="BASKA PETROL NAKLİYAT İNŞAAT TURİZM SAN. VE TİC. LTD. ŞTİ.",
+            ),
+        ]
+    )
+    desc = "İBAN MERKEZ NEZDİNDEKİ ORNEKMAVI PETROL NAK.İNŞ.TURZ.TİC LTD ŞTİ - Giden TRANSFER"
+    dec = chart.match_counterpart(desc, direction="out")
+    assert dec is not None
+    assert dec.account_code == "320.01.0001"
+    assert dec.source == "chart"
+
+    # search() de her iki doğru hesabı en üst sıraya getirmeli
+    top = chart.search(desc, limit=3)
+    assert {a.code for a in top[:2]} == {"159.01.0001", "320.01.0001"}

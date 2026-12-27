@@ -76,6 +76,15 @@ COMPANY_STOP_WORDS = LEGAL_SUFFIX_STOP_WORDS | frozenset(
         "alacaklar",
         "saticilar",
         "alicilar",
+        "iban",
+        "merkez",
+        "nezdindeki",
+        "giden",
+        "gelen",
+        "transfer",
+        "tarafina",
+        "hesabina",
+        "hesabindan",
     }
 )
 
@@ -97,7 +106,17 @@ COUNTERPART_NOISE_RE = re.compile(
 )
 TURKISH_ABBR_EXPANSIONS: dict[str, str] = {
     "ins": "insaat",
+    "nak": "nakliye",
+    "nakl": "nakliyat",
     "tas": "tasiyicilar",
+    "turz": "turizm",
+    "tur": "turizm",
+    "gid": "gida",
+    "taah": "taahhut",
+    "oto": "otomotiv",
+    "loj": "lojistik",
+    "tek": "teknoloji",
+    "elek": "elektrik",
     "koop": "kooperatifi",
     "san": "sanayi",
     "tic": "ticaret",
