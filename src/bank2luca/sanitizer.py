@@ -21,7 +21,6 @@ from bank2luca.text_safety import (
     extract_fx_rate_clause,
     sanitize_text,
     strip_edge_punct,
-    tr_lower,
     truncate_with_fx,
 )
 
@@ -104,7 +103,6 @@ _PERIOD_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-_ACCOUNT_NO_RE = re.compile(r"\b(\d{8,26})\b")
 
 _SALARY_KEYWORDS = (
     "maas",
@@ -396,20 +394,6 @@ def build_clean_description(
     )
 
 
-def _format_virman_label(
-    lowered: str,
-    account: str,
-    direction: str,
-    fx_rate: str | None,
-) -> str:
-    is_outgoing_or_fx = direction == "out" or fx_rate is not None or "hesabına" in lowered
-    if "hesabından" in lowered and fx_rate is None and direction == "in":
-        is_outgoing_or_fx = False
-    if is_outgoing_or_fx:
-        return f"Virman ({account} Hesabına Aktarım)" if account else "Virman (Hesaba Aktarım)"
-    return f"Virman ({account} Hesabından Gelen)" if account else "Virman (Hesaptan Gelen)"
-
-
 def _select_standardized_body(
     raw_text: str,
     fallback_clean: str,
@@ -420,16 +404,15 @@ def _select_standardized_body(
     rule_id: str,
 ) -> str:
     without_fx, _ = extract_fx_rate_clause(raw_text)
-    lowered = tr_lower(without_fx)
     folded = fold_turkish(without_fx)
     if any(kw in folded for kw in _POS_KEYWORDS):
         return sanitize_description(without_fx, max_len=240, strip_iban=False)
     if rule_id in ("self_company_virman", "fx_exchange") or any(
         kw in folded for kw in _VIRMAN_KEYWORDS
     ):
-        acc_match = _ACCOUNT_NO_RE.search(without_fx)
-        account = acc_match.group(1) if acc_match else ""
-        return _format_virman_label(lowered, account, direction, fx_rate)
+        return "Virman"
+    if rule_id == "bsmv_komisyon" or rule_id.startswith("bank_fee"):
+        return "Banka Masraf / Komisyon"
     if any(kw in folded for kw in _SALARY_KEYWORDS):
         period_m = _PERIOD_RE.search(without_fx)
         period = sanitize_text(period_m.group(1)).upper() if period_m else ""

@@ -117,7 +117,7 @@ def test_standardized_luca_templates_and_pos_commission_cap() -> None:
             direction="out",
             rule_id="fx_exchange",
         )
-        == "Virman (12345678 Hesabına Aktarım) Döviz Satış Kur: 49,8219"
+        == "Virman Döviz Satış Kur: 49,8219"
     )
 
     assert (
