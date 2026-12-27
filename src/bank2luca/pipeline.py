@@ -228,6 +228,8 @@ def _build_statement_row(
     description = str(raw_desc).strip() if raw_desc is not None else ""
     raw_counterparty = _cell_at(raw_row, mapping.get("counterparty"))
     explicit_counterparty = str(raw_counterparty).strip() if raw_counterparty is not None else ""
+    if explicit_counterparty.isdigit():
+        explicit_counterparty = ""
     raw_currency = _cell_at(raw_row, mapping.get("currency"))
     currency = (
         str(raw_currency).strip().upper()

@@ -433,16 +433,16 @@ def _select_standardized_body(
     if any(kw in folded for kw in _SALARY_KEYWORDS):
         period_m = _PERIOD_RE.search(without_fx)
         period = sanitize_text(period_m.group(1)).upper() if period_m else ""
-        label = f"{period} MAAŞ ÖDEMESİ" if period else "MAAŞ ÖDEMESİ"
-        return f"{party} - {label}" if party else label
+        label = f"{period} MAAŞ" if period else "MAAŞ"
+        return f"{party} - {label}" if party else (fallback_clean or label)
     if any(kw in folded for kw in _REFUND_ESCROW_KEYWORDS):
-        suffix = "İADE ALMAK ÜZERE EMANET OLARAK GÖNDERİLEN"
+        suffix = "İADE EMANET"
         return f"{party} - {suffix}" if party else suffix
     if any(kw in folded for kw in _SWIFT_KEYWORDS):
-        return f"{party} - Swift Gelen" if party else "Swift Gelen"
-    if party and any(kw in folded for kw in ("fast", "havale", "eft", "cari hesap", "cari odeme")):
-        return f"{party} - CARİ HESABA MAHSUBEN"
-    return fallback_clean
+        return f"{party} - Swift" if party else "Swift"
+    if fallback_clean:
+        return fallback_clean
+    return party
 
 
 def format_standardized_description(

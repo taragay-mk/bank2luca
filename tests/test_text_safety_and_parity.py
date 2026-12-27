@@ -126,7 +126,7 @@ def test_standardized_luca_templates_and_pos_commission_cap() -> None:
             counterparty="MEHMET ORNEK",
             direction="out",
         )
-        == "MEHMET ORNEK - 2026 KASIM MAAŞ ÖDEMESİ"
+        == "MEHMET ORNEK - 2026 KASIM MAAŞ"
     )
 
     assert (
@@ -135,16 +135,17 @@ def test_standardized_luca_templates_and_pos_commission_cap() -> None:
             counterparty="GLOBAL DEMO GMBH",
             direction="in",
         )
-        == "GLOBAL DEMO GMBH - Swift Gelen"
+        == "GLOBAL DEMO GMBH - Swift"
     )
 
     assert (
         format_standardized_description(
             "ALFA LTD. ŞTİ. HAVALE",
+            sanitized_description="ALFA",
             counterparty="ALFA LTD. ŞTİ.",
             direction="in",
         )
-        == "ALFA LTD. ŞTİ. - CARİ HESABA MAHSUBEN"
+        == "ALFA"
     )
 
     long_pos = StatementRow(
