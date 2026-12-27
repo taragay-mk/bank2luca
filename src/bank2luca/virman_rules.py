@@ -234,13 +234,12 @@ def match_self_company_virman(
     """Yalnızca kanıtlı (a/b/c) şirket içi virmanları deterministik `102.*` olarak çözer."""
     if _has_virman_exclusion(row.description) or _has_third_party_iban(row.description, chart):
         return None
-    if _has_foreign_counterparty(row.counterparty, own_company_name):
-        return None
 
     target_curr = (row.currency or "TRY").upper()
     open_102 = [a for a in chart.leaf_accounts("102") if a.code != bank_account_code]
 
     # (a) Karşı 102.* ekstresi veya booked_ledger'dan aynı tarih/tutar zıt yönlü kanıt
+    #     (gürültülü counterparty alanı kanıtlı eşleşmeyi engellemez)
     if (
         opposite_102_code
         and opposite_102_code != bank_account_code
@@ -256,7 +255,7 @@ def match_self_company_virman(
             rule_id="self_company_virman",
         )
 
-    # (b) Açıklamada kendi başka 102.* IBAN'ımız veya hesap no sonekimiz eşleşiyorsa
+    # (b1) Açıklamada kendi başka 102.* IBAN'ımız açıkça eşleşiyorsa
     for iban in extract_ibans(row.description):
         hit = match_bank_by_iban(iban, chart) or _pick_102_by_account_suffix(iban[-12:], open_102)
         if hit is not None and hit.code != bank_account_code:
@@ -269,6 +268,11 @@ def match_self_company_virman(
                 review_required=False,
                 rule_id="self_company_virman",
             )
+
+    # Zayıf sonek (b2) ve metin/banka kodu (c) çıkarımlarında 3. parti counterparty engeli korunur
+    if _has_foreign_counterparty(row.counterparty, own_company_name):
+        return None
+
     own_bank_keys = chart.detect_account_bank_keys(bank_account_code)
     suffix_hit = _pick_102_by_account_suffix(
         row.description,
