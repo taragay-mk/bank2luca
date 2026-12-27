@@ -91,3 +91,32 @@ def test_default_rules_never_fall_back_to_770_01_001() -> None:
     assert decision.account_code == UNMATCHED_FALLBACK_CODE
     assert decision.review_required is True
     assert decision.source == "unmatched"
+
+
+def test_match_bank_account_candidates_extracts_hints_once(tmp_path, monkeypatch) -> None:
+    import bank2luca.chart as chart_mod
+
+    stmt = tmp_path / "demo_bank_999888.csv"
+    stmt.write_text("Tarih;Açıklama;Tutar\n01.08.2026;Test;-10,00\n", encoding="utf-8-sig")
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="102.01.001", name="Demo Banka TRY 999888", currency="TRY"),
+            AccountInfo(code="102.02.001", name="Baska Banka TRY 111222", currency="TRY"),
+        ]
+    )
+    orig = chart_mod.extract_statement_bank_hints
+    count = 0
+
+    def spy(path):
+        nonlocal count
+        count += 1
+        return orig(path)
+
+    monkeypatch.setattr(chart_mod, "extract_statement_bank_hints", spy)
+    hit, _ = chart_mod.match_bank_account_candidates(
+        stmt,
+        chart,
+        learned_bank_map={"iban:TR000000000000000000000000": "102.02.001"},
+    )
+    assert hit is not None and hit.code == "102.01.001"
+    assert count == 1

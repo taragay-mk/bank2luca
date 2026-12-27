@@ -215,6 +215,20 @@ def _build_ollama_config(args: argparse.Namespace) -> OllamaConfig:
     )
 
 
+def _build_llm_client(args: argparse.Namespace, own_company_name: str) -> OllamaClient | None:
+    llm_config = _build_ollama_config(args)
+    selected_model = _prepare_llm(args, llm_config)
+    if selected_model is None:
+        return None
+    return OllamaClient(
+        base_url=llm_config.base_url,
+        model=selected_model,
+        timeout=llm_config.timeout,
+        own_company_name=own_company_name,
+        num_ctx=llm_config.num_ctx,
+    )
+
+
 def _build_tcmb_client(
     args: argparse.Namespace,
     workspace: WorkspacePaths,
@@ -437,6 +451,7 @@ def _run_single_auto_statement(
         workspace=workspace,
         bank_account_code=bank_code,
         chart_path=chart_path,
+        chart=chart,
         llm_client=llm_client,
         force=force,
         memory=memory,
@@ -614,6 +629,27 @@ def _build_auto_cross_index(
     return index, parsed_cache
 
 
+def _load_auto_chart(
+    workspace: WorkspacePaths,
+    discovered: DiscoveredFiles,
+    *,
+    dry_run: bool,
+) -> tuple[Path | None, ChartOfAccounts | None]:
+    chart_path = discovered.charts[0] if discovered.charts else None
+    if chart_path is not None:
+        chart, _ = load_or_refresh_chart(workspace, chart_path=chart_path, persist=not dry_run)
+        tag = "[yellow][DRY-RUN][/yellow] " if dry_run else ""
+        label = "Hesap planı yüklendi" if dry_run else "Hesap planı önbelleğe alındı"
+        console.print(
+            f"{tag}[green]{label}:[/green] "
+            f"{_rel_display(chart_path, discovered.root)} ({len(chart)})"
+        )
+        return chart_path, chart
+    if workspace.accounts_cache_path.is_file():
+        return None, ChartOfAccounts.load_cache(workspace.accounts_cache_path)
+    return None, None
+
+
 def _cmd_auto(args: argparse.Namespace) -> int:
     dry_run = bool(getattr(args, "dry_run", False))
     workspace = WorkspacePaths.from_root(Path.cwd())
@@ -630,18 +666,7 @@ def _cmd_auto(args: argparse.Namespace) -> int:
     if active_statements is None:
         console.print("[yellow]İptal edildi.[/yellow]")
         return 1
-    chart_path = discovered.charts[0] if discovered.charts else None
-    chart: ChartOfAccounts | None = None
-    if chart_path is not None:
-        chart, _ = load_or_refresh_chart(workspace, chart_path=chart_path, persist=not dry_run)
-        tag = "[yellow][DRY-RUN][/yellow] " if dry_run else ""
-        label = "Hesap planı yüklendi" if dry_run else "Hesap planı önbelleğe alındı"
-        console.print(
-            f"{tag}[green]{label}:[/green] "
-            f"{_rel_display(chart_path, discovered.root)} ({len(chart)})"
-        )
-    elif workspace.accounts_cache_path.is_file():
-        chart = ChartOfAccounts.load_cache(workspace.accounts_cache_path)
+    chart_path, chart = _load_auto_chart(workspace, discovered, dry_run=dry_run)
 
     memory = _ingest_journals_for_auto(workspace, discovered, dry_run=dry_run)
     if not active_statements:
@@ -652,18 +677,7 @@ def _cmd_auto(args: argparse.Namespace) -> int:
 
     configured_code = _require_bank_account_code(getattr(args, "bank_account", None))
     profile_override = (getattr(args, "profile", None) or "").strip() or None
-    llm_config = _build_ollama_config(args)
-    selected_model = _prepare_llm(args, llm_config)
-    llm_client = (
-        OllamaClient(
-            base_url=llm_config.base_url,
-            model=selected_model,
-            timeout=llm_config.timeout,
-            own_company_name=own_company_name,
-        )
-        if selected_model is not None
-        else None
-    )
+    llm_client = _build_llm_client(args, own_company_name)
     tcmb_client = _build_tcmb_client(args, workspace, dry_run=dry_run)
     include_booked = bool(getattr(args, "include_booked", False))
     booked_ledger = (
@@ -688,35 +702,39 @@ def _cmd_auto(args: argparse.Namespace) -> int:
     )
     newly_learned: list[tuple[str, str, str]] = []
     results: list[PipelineResult] = []
-    for statement in active_statements:
-        cached_rows, cached_warnings = parsed_cache.get(statement, (None, ()))
-        try:
-            result = _run_single_auto_statement(
-                statement_path=statement,
-                workspace=workspace,
-                chart_path=chart_path,
-                configured_bank_code=configured_code,
-                llm_client=llm_client,
-                profile_override=profile_override,
-                force=force_flag,
-                memory=memory,
-                dry_run=dry_run,
-                chart=chart,
-                tcmb_client=tcmb_client,
-                virman_registry=virman_registry,
-                own_company_name=own_company_name,
-                newly_learned=newly_learned,
-                booked_ledger=booked_ledger,
-                include_booked=include_booked,
-                cross_statement_index=cross_index,
-                preloaded_rows=cached_rows,
-                preloaded_warnings=cached_warnings,
-            )
-        except PdfBalanceValidationError as exc:
-            console.print(f"[red]PDF Bakiye Hatası ({statement.name}):[/red] {exc}")
-            continue
-        results.append(result)
-        _render_result(result)
+    try:
+        for statement in active_statements:
+            cached_rows, cached_warnings = parsed_cache.get(statement, (None, ()))
+            try:
+                result = _run_single_auto_statement(
+                    statement_path=statement,
+                    workspace=workspace,
+                    chart_path=chart_path,
+                    configured_bank_code=configured_code,
+                    llm_client=llm_client,
+                    profile_override=profile_override,
+                    force=force_flag,
+                    memory=memory,
+                    dry_run=dry_run,
+                    chart=chart,
+                    tcmb_client=tcmb_client,
+                    virman_registry=virman_registry,
+                    own_company_name=own_company_name,
+                    newly_learned=newly_learned,
+                    booked_ledger=booked_ledger,
+                    include_booked=include_booked,
+                    cross_statement_index=cross_index,
+                    preloaded_rows=cached_rows,
+                    preloaded_warnings=cached_warnings,
+                )
+            except PdfBalanceValidationError as exc:
+                console.print(f"[red]PDF Bakiye Hatası ({statement.name}):[/red] {exc}")
+                continue
+            results.append(result)
+            _render_result(result)
+    finally:
+        if llm_client is not None:
+            llm_client.close()
     if not dry_run:
         memory.save()
     _render_overall_summary(results, dry_run=dry_run)
@@ -755,18 +773,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         dry_run=dry_run,
     )
     out_dir = Path(args.output) if args.output else None
-    llm_config = _build_ollama_config(args)
-    selected_model = _prepare_llm(args, llm_config)
-    llm_client = (
-        OllamaClient(
-            base_url=llm_config.base_url,
-            model=selected_model,
-            timeout=llm_config.timeout,
-            own_company_name=own_company_name,
-        )
-        if selected_model is not None
-        else None
-    )
+    llm_client = _build_llm_client(args, own_company_name)
 
     tcmb_client = _build_tcmb_client(args, workspace, dry_run=dry_run)
     include_booked = bool(getattr(args, "include_booked", False))
@@ -790,6 +797,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             workspace=workspace,
             bank_account_code=bank_code,
             chart_path=chart_path,
+            chart=chart,
             output_dir=out_dir,
             llm_client=llm_client,
             force=args.force,
@@ -805,6 +813,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     except PdfBalanceValidationError as exc:
         console.print(f"[red]PDF Bakiye Hatası ({statement_path.name}):[/red] {exc}")
         return 1
+    finally:
+        if llm_client is not None:
+            llm_client.close()
     if not dry_run:
         memory.save()
     _render_result(result)

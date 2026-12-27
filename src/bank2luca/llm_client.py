@@ -46,6 +46,7 @@ DEFAULT_SYSTEM_PROMPT = (
 )
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_OLLAMA_NUM_CTX = 4096
 JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 OLLAMA_POLL_INTERVAL = 0.3
@@ -64,6 +65,7 @@ class OllamaConfig:
     model: str | None = None
     timeout: float = 20.0
     probe_timeout: float = 1.5
+    num_ctx: int = DEFAULT_OLLAMA_NUM_CTX
 
 
 @dataclass(frozen=True)
@@ -226,8 +228,10 @@ def build_chat_payload(
     model: str,
     prompt: str,
     system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+    *,
+    num_ctx: int = DEFAULT_OLLAMA_NUM_CTX,
 ) -> dict[str, Any]:
-    """Ollama `/api/chat` gövdesini oluşturur (`think: false`, JSON format, `temperature=0.0`)."""
+    """Ollama `/api/chat` gövdesini oluşturur (`think: false`, JSON, `num_ctx`, `temp=0`)."""
     return {
         "model": model,
         "stream": False,
@@ -237,7 +241,7 @@ def build_chat_payload(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},
         ],
-        "options": {"temperature": 0.0},
+        "options": {"temperature": 0.0, "num_ctx": num_ctx},
     }
 
 
@@ -271,19 +275,36 @@ class OllamaClient:
         failure_threshold: int = 2,
         client: httpx.Client | None = None,
         own_company_name: str = "",
+        num_ctx: int = DEFAULT_OLLAMA_NUM_CTX,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
         self.failure_threshold = max(1, failure_threshold)
         self._client = client
+        self._owned_client: httpx.Client | None = None
         self.own_company_name = own_company_name
+        self.num_ctx = max(512, num_ctx)
         self._consecutive_failures = 0
         self._circuit_open = False
+        self._decision_cache: dict[tuple[Any, ...], MatchDecision | None] = {}
         self.warning = ""
         self.llm_calls = 0
+        self.llm_cache_hits = 0
         self.llm_prompt_tokens = 0
         self.llm_completion_tokens = 0
+
+    def __enter__(self) -> OllamaClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """İstemcinin açtığı kalıcı HTTP bağlantısını kapatır."""
+        if self._owned_client is not None:
+            self._owned_client.close()
+            self._owned_client = None
 
     @property
     def llm_total_tokens(self) -> int:
@@ -293,8 +314,13 @@ class OllamaClient:
     def reset_stats(self) -> None:
         """Dosya bazlı LLM çağrı ve token sayaçlarını sıfırlar."""
         self.llm_calls = 0
+        self.llm_cache_hits = 0
         self.llm_prompt_tokens = 0
         self.llm_completion_tokens = 0
+
+    def reset_cache(self) -> None:
+        """Çalışma içi açıklama önbelleğini temizler."""
+        self._decision_cache.clear()
 
     @property
     def circuit_open(self) -> bool:
@@ -304,7 +330,9 @@ class OllamaClient:
     def _get_client(self) -> httpx.Client:
         if self._client is not None:
             return self._client
-        return httpx.Client(timeout=self.timeout)
+        if self._owned_client is None:
+            self._owned_client = httpx.Client(timeout=self.timeout)
+        return self._owned_client
 
     def _record_success(self) -> None:
         self._consecutive_failures = 0
@@ -332,7 +360,6 @@ class OllamaClient:
         if self._circuit_open:
             return None
         url = f"{self.base_url}/api/tags"
-        owns_client = self._client is None
         client = self._get_client()
         try:
             response = client.get(url)
@@ -356,9 +383,6 @@ class OllamaClient:
         except (httpx.HTTPError, ValueError, KeyError):
             self._record_failure("bağlantı hatası")
             return None
-        finally:
-            if owns_client:
-                client.close()
 
     def suggest_account(
         self,
@@ -389,6 +413,18 @@ class OllamaClient:
         }
         if not allowed_codes:
             return None
+        desc_key = " ".join((row.sanitized_description or row.description).casefold().split())
+        cache_key = (
+            model,
+            row.direction,
+            (row.currency or "TRY").upper(),
+            desc_key,
+            tuple(sorted(allowed_codes)),
+        )
+        if cache_key in self._decision_cache:
+            self.llm_cache_hits += 1
+            return self._decision_cache[cache_key]
+
         prompt = _build_suggestion_prompt(
             row,
             [acc for acc in candidates if acc.code in allowed_codes],
@@ -397,9 +433,9 @@ class OllamaClient:
             model=model,
             prompt=prompt,
             system_prompt=build_system_prompt(self.own_company_name),
+            num_ctx=self.num_ctx,
         )
 
-        owns_client = self._client is None
         client = self._get_client()
         try:
             response = client.post(f"{self.base_url}/api/chat", json=payload)
@@ -417,11 +453,10 @@ class OllamaClient:
         except (httpx.HTTPError, ValueError, KeyError):
             self._record_failure("bağlantı hatası")
             return None
-        finally:
-            if owns_client:
-                client.close()
 
-        return _decision_from_payload(parsed, allowed_codes, model)
+        decision = _decision_from_payload(parsed, allowed_codes, model)
+        self._decision_cache[cache_key] = decision
+        return decision
 
 
 def _build_suggestion_prompt(row: StatementRow, candidates: Sequence[AccountInfo]) -> str:

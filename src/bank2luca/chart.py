@@ -108,6 +108,18 @@ def _parent_code_prefix(code: str) -> str:
     return code[:3]
 
 
+def _compute_parent_codes(codes: Iterable[str]) -> frozenset[str]:
+    code_set = set(codes)
+    parents: set[str] = set()
+    for code in code_set:
+        for idx, ch in enumerate(code):
+            if ch in (".", "-", "/") and idx > 0:
+                anc = code[:idx]
+                if anc in code_set:
+                    parents.add(anc)
+    return frozenset(parents)
+
+
 class ChartOfAccounts:
     """Hesap kodları dizini ve arama/doğrulama yardımcısı."""
 
@@ -116,6 +128,14 @@ class ChartOfAccounts:
         for acc in accounts:
             if acc.code:
                 self._accounts[acc.code.strip()] = acc
+        self._sorted_codes: tuple[str, ...] = tuple(sorted(self._accounts))
+        self._parent_codes: frozenset[str] = _compute_parent_codes(self._sorted_codes)
+        self._all_leaf_accounts: tuple[AccountInfo, ...] = tuple(
+            self._accounts[c] for c in self._sorted_codes if c not in self._parent_codes
+        )
+        self._open_leaf_accounts: tuple[AccountInfo, ...] = tuple(
+            acc for acc in self._all_leaf_accounts if not is_closed_account(acc.name)
+        )
 
     def __len__(self) -> int:
         return len(self._accounts)
@@ -129,44 +149,19 @@ class ChartOfAccounts:
 
     def all_accounts(self) -> list[AccountInfo]:
         """Tüm hesapları kod sırasıyla döndürür."""
-        return [self._accounts[k] for k in sorted(self._accounts)]
+        return [self._accounts[k] for k in self._sorted_codes]
 
     def is_leaf_code(self, code: str) -> bool:
         """Verilen hesabın alt hesabı olmayan bir yaprak hesap olup olmadığını döndürür."""
         clean = code.strip()
-        if not clean:
-            return False
-        return not any(
-            other != clean
-            and (
-                other.startswith(f"{clean}.")
-                or other.startswith(f"{clean}-")
-                or other.startswith(f"{clean}/")
-            )
-            for other in self._accounts
-        )
+        return bool(clean) and clean not in self._parent_codes
 
     def leaf_accounts(self, prefix: str = "", *, include_closed: bool = False) -> list[AccountInfo]:
         """Ara/grup (ve varsayılan olarak kapalı) hesapları hariç tutan yaprak liste."""
-        codes = sorted(self._accounts)
-        code_set = set(codes)
-        parents: set[str] = set()
-        for code in codes:
-            for other in code_set:
-                if other != code and (
-                    other.startswith(f"{code}.")
-                    or other.startswith(f"{code}-")
-                    or other.startswith(f"{code}/")
-                ):
-                    parents.add(code)
-                    break
-        return [
-            self._accounts[c]
-            for c in codes
-            if c not in parents
-            and (not prefix or c.startswith(prefix))
-            and (include_closed or not is_closed_account(self._accounts[c].name))
-        ]
+        source = self._all_leaf_accounts if include_closed else self._open_leaf_accounts
+        if not prefix:
+            return list(source)
+        return [acc for acc in source if acc.code.startswith(prefix)]
 
     def account_currency(self, code: str) -> tuple[str, bool]:
         """Hesabın `(para_birimi, acik_etiket_mi)` bilgisini döndürür."""
@@ -636,21 +631,29 @@ def _is_generic_bank_only_key(cache_key: str) -> bool:
     return len(tokens) <= 1
 
 
-def extract_statement_bank_cache_key(statement_path: Path) -> str:
+def extract_statement_bank_cache_key(
+    statement_path: Path,
+    *,
+    hints: dict[str, Any] | None = None,
+) -> str:
     """Kalıcı `102.*` öğrenimi için spesifik hesap/IBAN anahtarı üretir."""
-    hints = extract_statement_bank_hints(statement_path)
-    if hints["stem_ibans"]:
-        return f"iban:{sorted(hints['stem_ibans'])[0]}"
-    if hints["stem_masked_prefixes"]:
-        return f"masked:{sorted(hints['stem_masked_prefixes'])[0]}"
-    stem_long = sorted((d for d in hints["stem_digits"] if len(d) >= 8), key=len, reverse=True)
+    active_hints = hints if hints is not None else extract_statement_bank_hints(statement_path)
+    if active_hints["stem_ibans"]:
+        return f"iban:{sorted(active_hints['stem_ibans'])[0]}"
+    if active_hints["stem_masked_prefixes"]:
+        return f"masked:{sorted(active_hints['stem_masked_prefixes'])[0]}"
+    stem_long = sorted(
+        (d for d in active_hints["stem_digits"] if len(d) >= 8), key=len, reverse=True
+    )
     if stem_long:
         return f"acct:{stem_long[0]}"
-    if hints["header_ibans"]:
-        return f"iban:{sorted(hints['header_ibans'])[0]}"
-    if hints["header_masked_prefixes"]:
-        return f"masked:{sorted(hints['header_masked_prefixes'])[0]}"
-    header_long = sorted((d for d in hints["header_digits"] if len(d) >= 8), key=len, reverse=True)
+    if active_hints["header_ibans"]:
+        return f"iban:{sorted(active_hints['header_ibans'])[0]}"
+    if active_hints["header_masked_prefixes"]:
+        return f"masked:{sorted(active_hints['header_masked_prefixes'])[0]}"
+    header_long = sorted(
+        (d for d in active_hints["header_digits"] if len(d) >= 8), key=len, reverse=True
+    )
     if header_long:
         return f"acct:{header_long[0]}"
     return f"stem:{fold_turkish(statement_path.stem)}"
@@ -661,6 +664,7 @@ def match_bank_account_candidates(
     chart: ChartOfAccounts,
     *,
     learned_bank_map: dict[str, str] | None = None,
+    hints: dict[str, Any] | None = None,
 ) -> tuple[AccountInfo | None, list[AccountInfo]]:
     """Ekstreyi döviz uyumunu gözeterek `102.*` yaprak hesaplarıyla eşleştirir.
 
@@ -674,15 +678,15 @@ def match_bank_account_candidates(
     if not candidates:
         return None, []
     cand_by_code = {acc.code: acc for acc in candidates}
+    active_hints = hints if hints is not None else extract_statement_bank_hints(statement_path)
     if learned_bank_map:
-        cache_key = extract_statement_bank_cache_key(statement_path)
+        cache_key = extract_statement_bank_cache_key(statement_path, hints=active_hints)
         if not _is_generic_bank_only_key(cache_key):
             learned_code = learned_bank_map.get(cache_key)
             if learned_code and learned_code in cand_by_code:
                 return cand_by_code[learned_code], candidates
-    hints = extract_statement_bank_hints(statement_path)
     scored = sorted(
-        ((*_score_bank_account_candidate(acc, hints), acc) for acc in candidates),
+        ((*_score_bank_account_candidate(acc, active_hints), acc) for acc in candidates),
         key=lambda item: (-item[0], item[5].code),
     )
     ranked = [item[5] for item in scored]

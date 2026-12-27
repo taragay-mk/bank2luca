@@ -318,3 +318,64 @@ def test_cli_no_auto_start_ollama_flag_parsed_and_honored(tmp_path: Path, monkey
     exit_code = cli_mod.main(["--bank-account", "102.01.001", "--no-auto-start-ollama"])
     assert exit_code == 0
     assert popen_called is False
+
+
+def test_ollama_client_sets_num_ctx_reuses_client_and_caches_success_only() -> None:
+    import json
+    from datetime import date
+    from decimal import Decimal
+
+    from bank2luca.llm_client import DEFAULT_OLLAMA_NUM_CTX, OllamaClient, build_chat_payload
+    from bank2luca.models import AccountInfo, StatementRow
+
+    payload = build_chat_payload("gemma4:e4b", "test")
+    assert payload["think"] is False
+    assert payload["options"]["num_ctx"] == DEFAULT_OLLAMA_NUM_CTX
+
+    calls = 0
+    seen_num_ctx: list[int] = []
+    fail_first = True
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls, fail_first
+        calls += 1
+        body = json.loads(request.content.decode("utf-8"))
+        seen_num_ctx.append(body["options"]["num_ctx"])
+        if fail_first:
+            fail_first = False
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(
+            200,
+            json={
+                "message": {"content": json.dumps({"account_code": "320.01.001"})},
+                "prompt_eval_count": 20,
+                "eval_count": 5,
+            },
+        )
+
+    row = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 8, 10),
+        description="ORNEK TEDARIKCI ODEMESI",
+        amount=Decimal("-500.00"),
+        direction="out",
+    )
+    candidates = [AccountInfo(code="320.01.001", name="ORNEK TEDARIKCI LTD.")]
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as hc:
+        client = OllamaClient(model="gemma4:e4b", client=hc, num_ctx=4096)
+        assert client.suggest_account(row, candidates) is None
+        first_ok = client.suggest_account(row, candidates)
+        cached_ok = client.suggest_account(row, candidates)
+        assert first_ok is not None and first_ok.account_code == "320.01.001"
+        assert cached_ok == first_ok
+        assert calls == 2
+        assert client.llm_cache_hits == 1
+        assert seen_num_ctx == [4096, 4096]
+
+    owned = OllamaClient(model="gemma4:e4b")
+    c1 = owned._get_client()
+    c2 = owned._get_client()
+    assert c1 is c2
+    owned.close()
+    assert owned._owned_client is None

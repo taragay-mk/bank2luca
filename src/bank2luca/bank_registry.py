@@ -92,11 +92,26 @@ def lookup_bank_from_iban(iban: str) -> BankInfo | None:
     return lookup_bank_by_code(bank_code_5)
 
 
-def _alias_matches_folded(alias: str, folded_text: str) -> bool:
-    if not alias:
-        return False
+def _compile_alias_pattern(alias: str) -> re.Pattern[str]:
     pattern = r"(?<![a-z0-9])" + re.escape(alias).replace(r"\ ", r"\s+") + r"(?![a-z0-9])"
-    return re.search(pattern, folded_text) is not None
+    return re.compile(pattern)
+
+
+@lru_cache(maxsize=1)
+def _compiled_bank_patterns() -> tuple[
+    tuple[BankInfo, tuple[re.Pattern[str], ...], tuple[re.Pattern[str], ...]], ...
+]:
+    banks, _ = _load_registry()
+    compiled_guard_by_alias: dict[str, re.Pattern[str]] = {}
+    items: list[tuple[BankInfo, tuple[re.Pattern[str], ...], tuple[re.Pattern[str], ...]]] = []
+    for info in banks:
+        suppressed = _OVERLAP_GUARD_KEYS.get(info.key, ())
+        guard_patterns = tuple(
+            compiled_guard_by_alias.setdefault(p, _compile_alias_pattern(p)) for p in suppressed
+        )
+        alias_patterns = tuple(_compile_alias_pattern(alias) for alias in info.aliases if alias)
+        items.append((info, guard_patterns, alias_patterns))
+    return tuple(items)
 
 
 def find_banks_in_text(text: str) -> list[BankInfo]:
@@ -106,20 +121,25 @@ def find_banks_in_text(text: str) -> list[BankInfo]:
     folded = fold_turkish(re.sub(r"[\-_/.,]+", " ", text))
     if not folded:
         return []
-    banks, _ = _load_registry()
     matched: list[BankInfo] = []
-    for info in banks:
-        suppressed = _OVERLAP_GUARD_KEYS.get(info.key, ())
-        if suppressed and any(_alias_matches_folded(p, folded) for p in suppressed):
+    for info, guard_patterns, alias_patterns in _compiled_bank_patterns():
+        if guard_patterns and any(pat.search(folded) is not None for pat in guard_patterns):
             continue
-        if any(_alias_matches_folded(alias, folded) for alias in info.aliases):
+        if any(pat.search(folded) is not None for pat in alias_patterns):
             matched.append(info)
     return matched
 
 
+@lru_cache(maxsize=2048)
+def _cached_bank_keys(text: str) -> frozenset[str]:
+    return frozenset(info.key for info in find_banks_in_text(text))
+
+
 def find_bank_keys_in_text(text: str) -> set[str]:
     """Metinde geçen banka anahtarlarını (`vakifbank`, `kuveyt`, `vakifkatilim` vb.) döndürür."""
-    return {info.key for info in find_banks_in_text(text)}
+    if not text:
+        return set()
+    return set(_cached_bank_keys(text))
 
 
 def account_matches_bank_keys(account_text: str, bank_keys: set[str]) -> bool:
