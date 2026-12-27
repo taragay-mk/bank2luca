@@ -108,6 +108,28 @@ def _parent_code_prefix(code: str) -> str:
     return code[:3]
 
 
+def _has_prefix_match(
+    desc_tokens: set[str],
+    hits: set[str],
+    unmatched_acc: set[str],
+    last_desc_tok: str,
+) -> int:
+    if len(hits) < 2 or not unmatched_acc:
+        return 0
+    if (
+        len(last_desc_tok) >= 2
+        and last_desc_tok not in hits
+        and any(t.startswith(last_desc_tok) for t in unmatched_acc)
+    ):
+        return 1
+    if any(
+        len(dt) >= 5 and dt not in hits and any(t.startswith(dt) for t in unmatched_acc)
+        for dt in desc_tokens
+    ):
+        return 1
+    return 0
+
+
 def _compute_parent_codes(codes: Iterable[str]) -> frozenset[str]:
     code_set = set(codes)
     parents: set[str] = set()
@@ -291,7 +313,7 @@ class ChartOfAccounts:
         if not desc_tokens:
             return None
         last_desc_tok = ordered_tokens[-1] if ordered_tokens else ""
-        target_curr = (preferred_currency or "").upper().strip()
+        target_curr = (preferred_currency or "TRY").upper().strip() or "TRY"
         scored = self._score_counterpart_candidates(
             desc_tokens,
             direction,
@@ -332,25 +354,22 @@ class ChartOfAccounts:
             if not acc_tokens:
                 continue
             hits = desc_tokens & acc_tokens
-            prefix_hit = 0
-            if (
-                len(hits) >= 2
-                and len(last_desc_tok) >= 2
-                and last_desc_tok not in hits
-                and any(t.startswith(last_desc_tok) for t in acc_tokens - hits)
-            ):
-                prefix_hit = 1
-            hit_count = len(hits) + prefix_hit
             if not hits:
                 continue
+            unmatched_acc = acc_tokens - hits
+            prefix_hit = _has_prefix_match(desc_tokens, hits, unmatched_acc, last_desc_tok)
+            hit_count = len(hits) + prefix_hit
             needed = len(acc_tokens)
             lead_tok = acc_ordered[0]
+            lead_two_match = (
+                len(acc_ordered) >= 2 and acc_ordered[0] in hits and acc_ordered[1] in hits
+            )
             # Güvenli eşik: tam eşleşme, %75 kısmi veya marka kökü + >=3 token + >=%50 eşleşme.
             full_match = hit_count == needed and (needed >= 2 or len(next(iter(hits))) >= 6)
             high_partial = needed >= 3 and hit_count >= 2 and (hit_count / needed) >= 0.75
             lead_brand_match = (
                 needed >= 4
-                and len(lead_tok) >= 4
+                and (len(lead_tok) >= 4 or lead_two_match)
                 and lead_tok in hits
                 and hit_count >= 3
                 and (hit_count / needed) >= 0.50
@@ -367,10 +386,12 @@ class ChartOfAccounts:
                 direction == "out" and acc.code.startswith("320")
             ):
                 score += 10
-            if target_curr and target_curr != "TRY":
-                acc_curr, explicit = self.account_currency(acc.code)
-                if explicit and acc_curr == target_curr:
+            acc_curr, explicit = self.account_currency(acc.code)
+            if explicit:
+                if acc_curr == target_curr:
                     score += 30
+                elif target_curr == "TRY":
+                    score -= 30
             scored.append((score, acc, hit_count, needed))
         return scored
 

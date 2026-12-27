@@ -107,7 +107,8 @@ COUNTERPART_NOISE_RE = re.compile(
 TURKISH_ABBR_EXPANSIONS: dict[str, str] = {
     "ins": "insaat",
     "nak": "nakliye",
-    "nakl": "nakliyat",
+    "nakl": "nakliye",
+    "nakliyat": "nakliye",
     "tas": "tasiyicilar",
     "turz": "turizm",
     "tur": "turizm",
@@ -123,19 +124,37 @@ TURKISH_ABBR_EXPANSIONS: dict[str, str] = {
 }
 
 
+def _strip_own_company_phrase(text: str, own_company_name: str) -> str:
+    """Kendi unvanı yalnızca bitişik öbek olarak siler; başka carilerin kelimesini korur."""
+    own_core = [
+        tok
+        for tok in re.sub(r"[^a-z0-9 ]+", " ", fold_turkish(own_company_name)).split()
+        if len(tok) >= 2 and not tok.isdigit() and tok not in LEGAL_SUFFIX_STOP_WORDS
+    ]
+    if not own_core:
+        return text
+    raw_words = text.split()
+    folded_words = [re.sub(r"[^a-z0-9]+", "", fold_turkish(w)) for w in raw_words]
+    kept: list[str] = []
+    idx = 0
+    span = len(own_core)
+    while idx < len(raw_words):
+        if idx + span <= len(raw_words) and folded_words[idx : idx + span] == own_core:
+            idx += span
+            while idx < len(raw_words) and folded_words[idx] in LEGAL_SUFFIX_STOP_WORDS:
+                idx += 1
+            continue
+        kept.append(raw_words[idx])
+        idx += 1
+    return " ".join(kept)
+
+
 def strip_counterpart_noise(text: str, *, own_company_name: str = "") -> str:
-    """Cari karşılaştırmasından önce `T.C.`, e-Fatura no, `mahsuben` ve kendi unvanı soyar."""
+    """Cari karşılaştırması öncesi `T.C.`, e-Fatura no, `mahsuben` ve bitişik unvanı soyar."""
     cleaned = TOXIC_PHRASES_RE.sub(" ", text or "")
     cleaned = COUNTERPART_NOISE_RE.sub(" ", cleaned)
     if own_company_name:
-        own_tokens = extract_core_company_tokens(own_company_name)
-        if own_tokens:
-            parts = []
-            for tok in re.sub(r"[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9 ]+", " ", cleaned).split():
-                if fold_turkish(tok) in own_tokens:
-                    continue
-                parts.append(tok)
-            cleaned = " ".join(parts)
+        cleaned = _strip_own_company_phrase(cleaned, own_company_name)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
