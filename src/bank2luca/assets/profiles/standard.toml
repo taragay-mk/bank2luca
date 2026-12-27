@@ -1,0 +1,24 @@
+# Standart ayrı Borç / Alacak sütunlu banka ekstresi profili.
+name = "standard"
+description = "Ayrı borç ve alacak sütunları içeren banka ekstresi profili (CSV / XLSX)."
+mode = "split_columns"
+encoding = "utf-8-sig"
+delimiter = ";"
+skip_rows = 0
+date_formats = ["%d.%m.%Y", "%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"]
+default_currency = "TRY"
+bank_account_code = ""
+# Banka ekstresinde:
+# - Giriş (hesaba gelen para) -> debit / borc veya incoming
+# - Çıkış (hesaptan çıkan para) -> credit / alacak veya outgoing
+debit_is_inflow = true
+
+[columns]
+date = ["tarih", "islem tarihi", "fis tarihi", "valor tarihi", "date"]
+description = ["aciklama", "islem aciklamasi", "detay", "hareket aciklamasi", "description"]
+reference = ["evrak no", "dekont no", "referans", "fis no", "ref", "islem no", "sorgu no"]
+debit = ["borc", "giren", "gelen", "alacakli tutar", "giris", "debit", "in"]
+credit = ["alacak", "cikan", "giden", "borclu tutar", "cikis", "credit", "out"]
+balance = ["bakiye", "son bakiye", "balance"]
+currency = ["para birimi", "doviz", "currency", "pb"]
+counterparty = ["karsi taraf", "alici", "gonderen", "unvan", "counterparty"]

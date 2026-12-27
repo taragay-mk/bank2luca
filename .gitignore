@@ -1,0 +1,33 @@
+# Real client data, statements, journals, and generated outputs
+*.xlsx
+*.xls
+*.csv
+*.xml
+*.pdf
+input/
+output/
+data/
+.bank2luca/
+accounts_cache.json
+memory.json
+rules.local.toml
+
+# Python / virtualenv / tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

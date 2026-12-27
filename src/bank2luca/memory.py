@@ -1,0 +1,243 @@
+"""Öğrenilmiş hesap eşleştirme hafızası ve `ingested_files` takibi."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from bank2luca.models import IngestedFileRecord, MatchDecision
+from bank2luca.sanitizer import normalize_matching_key
+
+MEMORY_SCHEMA_VERSION = 1
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Dosyanın SHA-256 özetini akış halinde hesaplar."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class MemoryStore:
+    """JSON tabanlı müşteri hafızası (karşı hesap öğrenme + işlenmiş dosya kaydı)."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path
+        self.mappings: dict[str, dict[str, Any]] = {}
+        self.ingested_files: dict[str, dict[str, Any]] = {}
+        self.metadata: dict[str, Any] = {"version": MEMORY_SCHEMA_VERSION}
+
+    @classmethod
+    def load(cls, path: Path) -> MemoryStore:
+        """Diskten hafıza dosyasını yükler; yoksa boş store döndürür."""
+        store = cls(path=path)
+        if not path.is_file():
+            return store
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            store.mappings = dict(raw.get("mappings", {}))
+            store.ingested_files = dict(raw.get("ingested_files", {}))
+            store.metadata = dict(raw.get("metadata", {"version": MEMORY_SCHEMA_VERSION}))
+        return store
+
+    def save(self, target_path: Path | None = None) -> Path:
+        """Hafızayı atomik biçimde JSON dosyasına yazar."""
+        out_path = target_path or self.path
+        if out_path is None:
+            raise ValueError("Hafıza kayıt yolu tanımlı değil.")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = self.to_dict()
+        tmp_path = out_path.with_suffix(f"{out_path.suffix}.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(out_path)
+        self.path = out_path
+        return out_path
+
+    def to_dict(self) -> dict[str, Any]:
+        """Dışa aktarma için tüm hafıza içeriğini sözlük olarak döndürür."""
+        return {
+            "metadata": {
+                **self.metadata,
+                "version": MEMORY_SCHEMA_VERSION,
+                "updated_at": datetime.now(UTC).isoformat(),
+            },
+            "mappings": self.mappings,
+            "ingested_files": self.ingested_files,
+        }
+
+    def learn(
+        self,
+        text: str,
+        account_code: str,
+        direction: str = "any",
+        source: str = "journal",
+        weight: int = 1,
+    ) -> str | None:
+        """Bir açıklama anahtarını karşı hesap koduyla hafızaya işler."""
+        clean_code = account_code.strip()
+        key = normalize_matching_key(text)
+        if not clean_code or not key:
+            return None
+        entry = self.mappings.setdefault(
+            key,
+            {
+                "account_code": clean_code,
+                "counts": {},
+                "directions": {},
+                "source": source,
+            },
+        )
+        counts: dict[str, int] = entry.setdefault("counts", {})
+        counts[clean_code] = counts.get(clean_code, 0) + max(weight, 1)
+        directions: dict[str, int] = entry.setdefault("directions", {})
+        directions[direction] = directions.get(direction, 0) + max(weight, 1)
+        best_code = max(counts, key=lambda code: counts[code])
+        entry["account_code"] = best_code
+        entry["source"] = source
+        entry["updated_at"] = datetime.now(UTC).isoformat()
+        return key
+
+    def lookup(self, text: str, direction: str = "any") -> MatchDecision | None:
+        """Açıklamaya göre hafızada en güçlü hesap eşleşmesini döndürür."""
+        key = normalize_matching_key(text)
+        if not key:
+            return None
+        entry = self.mappings.get(key)
+        if entry is None:
+            entry = self._fuzzy_lookup(key)
+        if entry is None:
+            return None
+
+        counts: dict[str, int] = entry.get("counts", {})
+        account_code = str(entry.get("account_code", "")).strip()
+        if not account_code:
+            return None
+        total = sum(counts.values()) or 1
+        top = counts.get(account_code, 1)
+        consistency = top / total
+        confidence = round(min(0.96, 0.65 + 0.30 * consistency), 2)
+        directions = entry.get("directions", {})
+        if (
+            direction != "any"
+            and directions
+            and direction not in directions
+            and "any" not in directions
+        ):
+            confidence = round(max(0.55, confidence - 0.15), 2)
+        return MatchDecision(
+            account_code=account_code,
+            source="memory",
+            confidence=confidence,
+            reason=f"Hafıza eşleşmesi ({top}/{total} kayıt)",
+            review_required=confidence < 0.78,
+        )
+
+    def _fuzzy_lookup(self, key: str) -> dict[str, Any] | None:
+        key_tokens = set(key.split())
+        if len(key_tokens) < 2:
+            return None
+        best_score = 0.0
+        best_entry: dict[str, Any] | None = None
+        for stored_key, entry in self.mappings.items():
+            stored_tokens = set(stored_key.split())
+            if not stored_tokens:
+                continue
+            overlap = len(key_tokens & stored_tokens)
+            score = overlap / max(len(key_tokens), len(stored_tokens))
+            if score >= 0.75 and score > best_score:
+                best_score = score
+                best_entry = entry
+        return best_entry
+
+    def is_file_ingested(self, path: Path, kind: str | None = None) -> bool:
+        """Dosyanın SHA-256 özetinin daha önce işlenip işlenmediğini kontrol eder."""
+        sha = compute_file_sha256(path)
+        record = self.ingested_files.get(sha)
+        if not record:
+            return False
+        return kind is None or record.get("kind") == kind
+
+    def mark_file_ingested(
+        self,
+        path: Path,
+        kind: str,
+        row_count: int = 0,
+        notes: str = "",
+    ) -> IngestedFileRecord:
+        """Dosyayı SHA-256 özetiyle `ingested_files` tablosuna kaydeder."""
+        sha = compute_file_sha256(path)
+        record = IngestedFileRecord(
+            sha256=sha,
+            filename=path.name,
+            kind=kind,
+            ingested_at=datetime.now(UTC).isoformat(),
+            row_count=row_count,
+            notes=notes,
+        )
+        self.ingested_files[sha] = {
+            "sha256": record.sha256,
+            "filename": record.filename,
+            "kind": record.kind,
+            "ingested_at": record.ingested_at,
+            "row_count": record.row_count,
+            "notes": record.notes,
+        }
+        return record
+
+    def list_ingested_files(self) -> list[IngestedFileRecord]:
+        """Kayıtlı `ingested_files` listesini zaman sırasıyla döndürür."""
+        items = [
+            IngestedFileRecord(
+                sha256=str(rec.get("sha256", sha)),
+                filename=str(rec.get("filename", "")),
+                kind=str(rec.get("kind", "")),
+                ingested_at=str(rec.get("ingested_at", "")),
+                row_count=int(rec.get("row_count", 0)),
+                notes=str(rec.get("notes", "")),
+            )
+            for sha, rec in self.ingested_files.items()
+        ]
+        return sorted(items, key=lambda r: r.ingested_at)
+
+    def export_to(self, output_path: Path) -> Path:
+        """Hafızayı dışa aktarılabilir bir JSON dosyasına yazar."""
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(
+            json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return output_path
+
+    def import_from(self, input_path: Path) -> dict[str, int]:
+        """Dışarıdan bir hafıza JSON dosyasını mevcut hafızayla birleştirir."""
+        incoming = json.loads(input_path.read_text(encoding="utf-8"))
+        if not isinstance(incoming, dict):
+            raise ValueError("Geçersiz hafıza JSON biçimi.")
+        merged_mappings = 0
+        for key, inc_entry in incoming.get("mappings", {}).items():
+            if not isinstance(inc_entry, dict):
+                continue
+            target = self.mappings.setdefault(
+                key,
+                {"account_code": "", "counts": {}, "directions": {}, "source": "import"},
+            )
+            inc_counts = inc_entry.get("counts", {})
+            for code, cnt in inc_counts.items():
+                target["counts"][code] = target["counts"].get(code, 0) + int(cnt)
+            for dr, cnt in inc_entry.get("directions", {}).items():
+                target["directions"][dr] = target["directions"].get(dr, 0) + int(cnt)
+            if target["counts"]:
+                target["account_code"] = max(target["counts"], key=lambda c: target["counts"][c])
+            merged_mappings += 1
+
+        merged_files = 0
+        for sha, rec in incoming.get("ingested_files", {}).items():
+            if sha not in self.ingested_files and isinstance(rec, dict):
+                self.ingested_files[sha] = rec
+                merged_files += 1
+        return {"mappings": merged_mappings, "ingested_files": merged_files}
