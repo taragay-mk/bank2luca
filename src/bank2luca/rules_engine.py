@@ -26,6 +26,7 @@ from bank2luca.accounting_rules import (
     match_self_company_virman,
     parse_ks_amount,
     pick_comm_770_from_chart,
+    pick_interest_income_642_account,
     pick_payroll_335_account,
     pick_pos_108_from_chart,
     pick_withholding_193_account,
@@ -56,6 +57,7 @@ __all__ = [
     "match_generic_accounting_rule",
     "match_self_company_virman",
     "parse_ks_amount",
+    "pick_interest_income_642_account",
     "pick_payroll_335_account",
     "pick_withholding_193_account",
     "resolve_akpos_accounts",
@@ -141,6 +143,52 @@ def _rule_matches_text(folded_text: str, raw_text: str, rule: Rule) -> bool:
     return False
 
 
+def _resolve_role_account(
+    rule: Rule,
+    chart: ChartOfAccounts,
+    *,
+    bank_account_code: str,
+    description_text: str,
+    memory: MemoryStore | None,
+) -> tuple[str, str, bool, bool, str] | None:
+    role_prefix = (rule.role, rule.account_prefix)
+    if role_prefix == ("bank_fee", "770"):
+        code = pick_comm_770_from_chart(chart)
+        return (code, chart.name_of(code), True, rule.review_required, "") if code else None
+    if role_prefix == ("pos", "108"):
+        code = pick_pos_108_from_chart(chart)
+        return (code, chart.name_of(code), True, rule.review_required, "") if code else None
+    if role_prefix == ("withholding_tax", "193"):
+        acc = pick_withholding_193_account(
+            chart,
+            bank_account_code=bank_account_code,
+            description_text=description_text,
+            memory=memory,
+        )
+        return (acc.code, acc.name, True, rule.review_required, "") if acc else None
+    if role_prefix == ("interest_income", "642"):
+        acc = pick_interest_income_642_account(
+            chart,
+            bank_account_code=bank_account_code,
+            description_text=description_text,
+            memory=memory,
+        )
+        return (acc.code, acc.name, True, rule.review_required, "") if acc else None
+    if role_prefix == ("payroll", "335"):
+        acc, needs_review, note = pick_payroll_335_account(
+            chart,
+            description_text=description_text,
+            memory=memory,
+        )
+        return (
+            (acc.code, acc.name, True, (rule.review_required or needs_review), note)
+            if acc
+            else None
+        )
+    leaf = find_unique_leaf(chart, rule.account_prefix, lambda _a: True)
+    return (leaf.code, leaf.name, True, rule.review_required, "") if leaf else None
+
+
 def _resolve_rule_account(
     rule: Rule,
     chart: ChartOfAccounts | None,
@@ -155,39 +203,14 @@ def _resolve_rule_account(
         return rule.account_code, acc_name, True, rule.review_required, ""
     if chart is None or len(chart) == 0 or not rule.account_prefix:
         return UNMATCHED_FALLBACK_CODE, "", False, True, ""
-    if rule.role == "bank_fee" and rule.account_prefix == "770":
-        code = pick_comm_770_from_chart(chart)
-        if code:
-            return code, chart.name_of(code), True, rule.review_required, ""
-        return UNMATCHED_FALLBACK_CODE, "", False, True, ""
-    if rule.role == "pos" and rule.account_prefix == "108":
-        code = pick_pos_108_from_chart(chart)
-        if code:
-            return code, chart.name_of(code), True, rule.review_required, ""
-        return UNMATCHED_FALLBACK_CODE, "", False, True, ""
-    if rule.role == "withholding_tax" and rule.account_prefix == "193":
-        acc = pick_withholding_193_account(
-            chart,
-            bank_account_code=bank_account_code,
-            description_text=description_text,
-            memory=memory,
-        )
-        if acc is not None:
-            return acc.code, acc.name, True, rule.review_required, ""
-        return UNMATCHED_FALLBACK_CODE, "", False, True, ""
-    if rule.role == "payroll" and rule.account_prefix == "335":
-        acc, needs_review, note = pick_payroll_335_account(
-            chart,
-            description_text=description_text,
-            memory=memory,
-        )
-        if acc is not None:
-            return acc.code, acc.name, True, (rule.review_required or needs_review), note
-        return UNMATCHED_FALLBACK_CODE, "", False, True, ""
-    leaf = find_unique_leaf(chart, rule.account_prefix, lambda _a: True)
-    if leaf is not None:
-        return leaf.code, leaf.name, True, rule.review_required, ""
-    return UNMATCHED_FALLBACK_CODE, "", False, True, ""
+    resolved = _resolve_role_account(
+        rule,
+        chart,
+        bank_account_code=bank_account_code,
+        description_text=description_text,
+        memory=memory,
+    )
+    return resolved if resolved is not None else (UNMATCHED_FALLBACK_CODE, "", False, True, "")
 
 
 class RulesEngine:

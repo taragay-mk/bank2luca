@@ -531,11 +531,12 @@ def _match_time_deposit(
     if not is_temdit:
         return None
     if row.direction == "in":
-        acc = find_unique_leaf(
+        acc = pick_interest_income_642_account(
             chart,
-            "642",
-            lambda a: "faiz" in fold_turkish(a.name),
-        ) or find_unique_leaf(chart, "642", lambda _a: True)
+            bank_account_code=bank_account_code,
+            description_text=folded,
+            memory=memory,
+        )
         if acc is not None:
             return MatchDecision(
                 account_code=acc.code,
@@ -840,10 +841,11 @@ def _match_interest_and_tax(
     memory: MemoryStore | None = None,
 ) -> MatchDecision | None:
     if row.direction == "in" and any(kw in folded for kw in INTEREST_INCOME_KEYWORDS):
-        acc = find_unique_leaf(
+        acc = pick_interest_income_642_account(
             chart,
-            "642",
-            lambda a: "faiz" in fold_turkish(a.name),
+            bank_account_code=bank_account_code,
+            description_text=folded,
+            memory=memory,
         )
         if acc is not None:
             return MatchDecision(
@@ -1047,6 +1049,57 @@ def _pick_most_frequent_from_memory(
     return leaders[0] if len(leaders) == 1 else None
 
 
+def _pick_bank_scoped_leaf(
+    chart: ChartOfAccounts,
+    prefix: str,
+    preferred_words: tuple[str, ...],
+    *,
+    bank_account_code: str = "",
+    description_text: str = "",
+    memory: MemoryStore | None = None,
+    memory_keywords: tuple[str, ...] = (),
+    exclude_substrings: tuple[str, ...] = (),
+    tie_break_word: str = "",
+) -> AccountInfo | None:
+    """Açık alt hesapları önce aktif `102` bankasıyla, sonra metin/hafızayla seçer."""
+    leaves = chart.leaf_accounts(prefix)
+    if not leaves:
+        return None
+    if len(leaves) == 1:
+        return leaves[0]
+
+    filtered = (
+        [a for a in leaves if not any(ex in fold_turkish(a.name) for ex in exclude_substrings)]
+        if exclude_substrings
+        else leaves
+    )
+    base = filtered or leaves
+    pool = [a for a in base if any(w in fold_turkish(a.name) for w in preferred_words)] or base
+
+    for bank_keys in (
+        chart.detect_account_bank_keys(bank_account_code) if bank_account_code else set(),
+        find_bank_keys_in_text(description_text),
+    ):
+        if not bank_keys:
+            continue
+        by_bank = [a for a in pool if account_matches_bank_keys(f"{a.code} {a.name}", bank_keys)]
+        if len(by_bank) == 1:
+            return by_bank[0]
+        if tie_break_word and by_bank:
+            narrowed = [a for a in by_bank if tie_break_word in fold_turkish(a.name)]
+            if len(narrowed) == 1:
+                return narrowed[0]
+
+    mem_code = _pick_most_frequent_from_memory(
+        memory,
+        {a.code for a in pool},
+        memory_keywords,
+    )
+    if mem_code is not None:
+        return chart.get(mem_code)
+    return pool[0] if len(pool) == 1 else None
+
+
 def pick_withholding_193_account(
     chart: ChartOfAccounts,
     *,
@@ -1055,41 +1108,37 @@ def pick_withholding_193_account(
     memory: MemoryStore | None = None,
 ) -> AccountInfo | None:
     """Açık `193.*` stopaj hesabını önce banka anahtarıyla, sonra metin/hafızayla seçer."""
-    leaves = chart.leaf_accounts("193")
-    if not leaves:
-        return None
-    if len(leaves) == 1:
-        return leaves[0]
-
-    non_temp_tax = [a for a in leaves if "gecici vergi" not in fold_turkish(a.name)]
-    pool = [
-        a
-        for a in (non_temp_tax or leaves)
-        if any(w in fold_turkish(a.name) for w in ("stopaj", "mevduat", "faiz", "vergi", "pesin"))
-    ] or (non_temp_tax or leaves)
-
-    for bank_keys in (
-        chart.detect_account_bank_keys(bank_account_code) if bank_account_code else set(),
-        find_bank_keys_in_text(description_text),
-    ):
-        if bank_keys:
-            by_bank = [
-                a for a in pool if account_matches_bank_keys(f"{a.code} {a.name}", bank_keys)
-            ]
-            if len(by_bank) == 1:
-                return by_bank[0]
-            stopaj_bank = [a for a in by_bank if "stopaj" in fold_turkish(a.name)]
-            if len(stopaj_bank) == 1:
-                return stopaj_bank[0]
-
-    mem_code = _pick_most_frequent_from_memory(
-        memory,
-        {a.code for a in pool},
-        ("stopaj", "mevduat", "temdit", "faiz"),
+    return _pick_bank_scoped_leaf(
+        chart,
+        "193",
+        ("stopaj", "mevduat", "faiz", "vergi", "pesin"),
+        bank_account_code=bank_account_code,
+        description_text=description_text,
+        memory=memory,
+        memory_keywords=("stopaj", "mevduat", "temdit", "faiz"),
+        exclude_substrings=("gecici vergi",),
+        tie_break_word="stopaj",
     )
-    if mem_code is not None:
-        return chart.get(mem_code)
-    return pool[0] if len(pool) == 1 else None
+
+
+def pick_interest_income_642_account(
+    chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
+    description_text: str = "",
+    memory: MemoryStore | None = None,
+) -> AccountInfo | None:
+    """Açık `642.*` faiz geliri hesabını önce banka anahtarıyla, sonra metin/hafızayla seçer."""
+    return _pick_bank_scoped_leaf(
+        chart,
+        "642",
+        ("faiz", "mevduat", "temdit", "repo"),
+        bank_account_code=bank_account_code,
+        description_text=description_text,
+        memory=memory,
+        memory_keywords=("faiz", "mevduat", "temdit", "repo"),
+        tie_break_word="faiz",
+    )
 
 
 def _pick_salary_candidate_pool(leaves: list[AccountInfo], folded: str) -> list[AccountInfo]:

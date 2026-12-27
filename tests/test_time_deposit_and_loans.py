@@ -229,6 +229,8 @@ def test_multi_leaf_193_matches_by_bank_and_multi_leaf_335_picks_salary() -> Non
             AccountInfo(code="193.01.0001", name="2026/1. Dönem Geçici Vergi Ödemesi"),
             AccountInfo(code="193.02.0001", name="Alternatifbank Stopaj Kesintisi"),
             AccountInfo(code="193.02.0002", name="Anadolubank Stopaj Kesintisi"),
+            AccountInfo(code="642.01.0001", name="Alternatifbank Faiz Gelirleri"),
+            AccountInfo(code="642.01.0002", name="Anadolubank Faiz Gelirleri"),
             AccountInfo(code="335.01.0001", name="Personel Ücret Ödemeleri"),
             AccountInfo(code="335.01.0002", name="Yönetim Huzur Hakkı Ödemesi"),
             AccountInfo(code="335.01.0003", name="Otomatik BES Kesintileri"),
@@ -237,7 +239,25 @@ def test_multi_leaf_193_matches_by_bank_and_multi_leaf_335_picks_salary() -> Non
         ]
     )
 
-    # 1) 193.*: aktif 102 bankasına göre tekil eşleşme (review_required=False)
+    # 1a) 642.*: aktif 102 bankasına göre tekil faiz geliri eşleşmesi (review_required=False)
+    faiz_row = StatementRow(
+        row_index=0,
+        txn_date=date(2026, 8, 31),
+        description="VADELİ HESAP TEMDİT | FAİZ ORANI: 35.00",
+        amount=Decimal("1500.00"),
+        direction="in",
+        currency="TRY",
+    )
+    dec_642 = match_generic_accounting_rule(
+        faiz_row,
+        chart,
+        bank_account_code="102.02.0001",
+    )
+    assert dec_642 is not None
+    assert dec_642.account_code == "642.01.0002"
+    assert dec_642.review_required is False
+
+    # 1b) 193.*: aktif 102 bankasına göre tekil stopaj eşleşmesi (review_required=False)
     stopaj_row = StatementRow(
         row_index=1,
         txn_date=date(2026, 8, 31),
