@@ -228,6 +228,8 @@ def _build_statement_row(
     description = str(raw_desc).strip() if raw_desc is not None else ""
     raw_counterparty = _cell_at(raw_row, mapping.get("counterparty"))
     explicit_counterparty = str(raw_counterparty).strip() if raw_counterparty is not None else ""
+    if explicit_counterparty.isdigit():
+        explicit_counterparty = ""
     raw_currency = _cell_at(raw_row, mapping.get("currency"))
     currency = (
         str(raw_currency).strip().upper()
@@ -397,9 +399,15 @@ def _classify_row(
         chart,
         bank_account_code=bank_account_code,
         opposite_102_code=opposite_102_code,
+        memory=memory,
     )
     if decision is None:
-        cand_rule = rules_engine.match(row, chart=chart)
+        cand_rule = rules_engine.match(
+            row,
+            chart=chart,
+            bank_account_code=bank_account_code,
+            memory=memory,
+        )
         if cand_rule is not None and cand_rule.account_code not in closed_codes:
             if cand_rule.source == "unmatched":
                 unresolved_rule_fallback = cand_rule

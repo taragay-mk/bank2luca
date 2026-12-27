@@ -85,7 +85,6 @@ def test_detect_active_company_and_table_title(
     identity = detect_active_company(discovered)
     assert identity is not None
     assert identity.source == "edefter_xml"
-    assert identity.vkn == "1234567890"
     assert "ORNEK METALURJI LOJISTIK" in identity.name
 
     monkeypatch.chdir(tmp_path)

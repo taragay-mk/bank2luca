@@ -17,7 +17,9 @@ from bank2luca.models import (
     StatementRow,
     VoucherLine,
 )
+from bank2luca.sanitizer import format_standardized_description
 from bank2luca.tabular import fold_turkish, safe_cell
+from bank2luca.text_safety import clean_doc_no
 
 LUCA_HEADERS: tuple[str, ...] = (
     "Fiş No",
@@ -145,8 +147,14 @@ def build_voucher_lines(
         tl_amount, fx_rate, fx_amount, is_fx_swap = _resolve_tl_and_fx_amounts(row, raw_amount)
         counter_code = decision.account_code.strip() or UNMATCHED_FALLBACK_CODE
         voucher_no = f"{voucher_prefix}-{row.txn_date.strftime('%Y%m%d')}-{idx:04d}"
-        doc_no = row.reference or f"{idx:04d}"
-        detail = row.sanitized_description or row.description
+        doc_no = clean_doc_no(row.reference) or f"{idx:04d}"
+        detail = format_standardized_description(
+            row.description,
+            sanitized_description=row.sanitized_description,
+            counterparty=row.counterparty,
+            direction=row.direction,
+            rule_id=decision.rule_id,
+        )
 
         if (
             row.direction == "in"
@@ -156,6 +164,14 @@ def build_voucher_lines(
             ks_amount = quantize_money(row.commission_amount)
             gross_amount = raw_amount + ks_amount
             comm_code = row.commission_account_code.strip() or UNMATCHED_FALLBACK_CODE
+            comm_detail = format_standardized_description(
+                row.description,
+                sanitized_description=row.sanitized_description,
+                counterparty=row.counterparty,
+                direction=row.direction,
+                rule_id=decision.rule_id,
+                suffix="(POS Komisyon)",
+            )
             lines.append(
                 VoucherLine(
                     account_code=clean_bank_code,
@@ -186,7 +202,7 @@ def build_voucher_lines(
                     voucher_description=voucher_description,
                     document_no=doc_no,
                     document_date=row.txn_date,
-                    line_description=f"{detail} (POS Komisyon)",
+                    line_description=comm_detail,
                     document_type=document_type,
                 )
             )

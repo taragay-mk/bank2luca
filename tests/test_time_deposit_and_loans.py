@@ -215,3 +215,107 @@ def test_loan_installment_penalty_and_short_tcmb_bank_code() -> None:
         bank_account_code="102.01.001",
     )
     assert vdec is not None and vdec.account_code == "102.02.001"
+
+
+def test_multi_leaf_193_matches_by_bank_and_multi_leaf_335_picks_salary() -> None:
+    """Çoklu 193.* banka adıyla, çoklu 335.* alt tür/hafıza önceliğiyle çözülür."""
+    from bank2luca.memory import MemoryStore
+    from bank2luca.rules_engine import RulesEngine
+
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="102.01.0001", name="Alternatifbank TRY", currency="TRY"),
+            AccountInfo(code="102.02.0001", name="Anadolubank TRY", currency="TRY"),
+            AccountInfo(code="193.01.0001", name="2026/1. Dönem Geçici Vergi Ödemesi"),
+            AccountInfo(code="193.02.0001", name="Alternatifbank Stopaj Kesintisi"),
+            AccountInfo(code="193.02.0002", name="Anadolubank Stopaj Kesintisi"),
+            AccountInfo(code="642.01.0001", name="Alternatifbank Faiz Gelirleri"),
+            AccountInfo(code="642.01.0002", name="Anadolubank Faiz Gelirleri"),
+            AccountInfo(code="335.01.0001", name="Personel Ücret Ödemeleri"),
+            AccountInfo(code="335.01.0002", name="Yönetim Huzur Hakkı Ödemesi"),
+            AccountInfo(code="335.01.0003", name="Otomatik BES Kesintileri"),
+            AccountInfo(code="335.01.0004", name="Personel İhbar Tazminatı Ödemesi"),
+            AccountInfo(code="335.01.0005", name="Personel Ücret Ödemeleri"),
+        ]
+    )
+
+    # 1a) 642.*: aktif 102 bankasına göre tekil faiz geliri eşleşmesi (review_required=False)
+    faiz_row = StatementRow(
+        row_index=0,
+        txn_date=date(2026, 8, 31),
+        description="VADELİ HESAP TEMDİT | FAİZ ORANI: 35.00",
+        amount=Decimal("1500.00"),
+        direction="in",
+        currency="TRY",
+    )
+    dec_642 = match_generic_accounting_rule(
+        faiz_row,
+        chart,
+        bank_account_code="102.02.0001",
+    )
+    assert dec_642 is not None
+    assert dec_642.account_code == "642.01.0002"
+    assert dec_642.review_required is False
+
+    # 1b) 193.*: aktif 102 bankasına göre tekil stopaj eşleşmesi (review_required=False)
+    stopaj_row = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 8, 31),
+        description="VADELİ HESAP TEMDİT | FAİZ ORANI: 35.00",
+        amount=Decimal("-250.00"),
+        direction="out",
+        currency="TRY",
+    )
+    dec_193 = match_generic_accounting_rule(
+        stopaj_row,
+        chart,
+        bank_account_code="102.02.0001",
+    )
+    assert dec_193 is not None
+    assert dec_193.account_code == "193.02.0002"
+    assert dec_193.review_required is False
+
+    # 2) 335.*: tekil ücret hesabı varken doğrudan seçilir (huzur/BES/ihbar hariç)
+    single_salary_chart = ChartOfAccounts(
+        [
+            AccountInfo(code="335.01.0001", name="Personel Ücret Ödemeleri"),
+            AccountInfo(code="335.01.0002", name="Yönetim Huzur Hakkı Ödemesi"),
+            AccountInfo(code="335.01.0003", name="Otomatik BES Kesintileri"),
+            AccountInfo(code="335.01.0004", name="Personel İhbar Tazminatı Ödemesi"),
+        ]
+    )
+    engine = RulesEngine.from_workspace()
+    salary_row = StatementRow(
+        row_index=2,
+        txn_date=date(2026, 8, 31),
+        description="2026 AĞUSTOS MAAŞ ÖDEMESİ",
+        amount=Decimal("-25000.00"),
+        direction="out",
+        currency="TRY",
+    )
+    dec_335 = engine.match(salary_row, chart=single_salary_chart)
+    assert dec_335 is not None
+    assert dec_335.account_code == "335.01.0001"
+    assert dec_335.source == "rule"
+
+    # 3) İki adet "Personel Ücret Ödemeleri" varsa hafızadaki sık kullanılanı tercih eder
+    mem = MemoryStore()
+    mem.learn("MEHMET ORNEK MAAS ODEMESI", "335.01.0005", direction="out")
+    dec_335_tie = engine.match(salary_row, chart=chart, memory=mem)
+    assert dec_335_tie is not None
+    assert dec_335_tie.account_code == "335.01.0005"
+    assert dec_335_tie.review_required is True
+    assert "335.01.0001" in dec_335_tie.reason
+
+    # 4) "SUBESI" kelimesi içindeki "bes" alt dizesi 335.01.0003 (BES) hesabını tetiklememeli
+    subesi_salary = StatementRow(
+        row_index=3,
+        txn_date=date(2026, 5, 1),
+        description="2026 NİSAN MAAŞ ÖDEMESİ - IBAN MERKEZ SUBESI NEZDİNDEKİ PERSONEL",
+        amount=Decimal("-28000.00"),
+        direction="out",
+        currency="TRY",
+    )
+    dec_subesi = engine.match(subesi_salary, chart=single_salary_chart)
+    assert dec_subesi is not None
+    assert dec_subesi.account_code == "335.01.0001"

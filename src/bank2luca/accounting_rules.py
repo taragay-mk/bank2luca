@@ -93,6 +93,8 @@ EXPLICIT_VIRMAN_KEYWORDS: tuple[str, ...] = (
     "hesap arasi",
     "hesaplar arasi",
     "kendi hesab",
+    "sirket hesabina",
+    "hesaplarim arasinda",
 )
 
 
@@ -118,7 +120,14 @@ def _has_third_party_iban(
     ibans = extract_ibans(text)
     if not ibans or chart is None or len(chart) == 0:
         return False
-    return any(match_bank_by_iban(iban, chart) is None for iban in ibans)
+    open_102 = chart.leaf_accounts("102")
+    for iban in ibans:
+        if match_bank_by_iban(iban, chart) is not None:
+            continue
+        if _pick_102_by_account_suffix(iban[-12:], open_102) is not None:
+            continue
+        return True
+    return False
 
 
 def is_self_company_virman_text(
@@ -162,12 +171,14 @@ def _match_virman_by_bank_code(
     description: str,
     open_102: list[AccountInfo],
     target_curr: str,
+    *,
+    allow_bank_name: bool = False,
 ) -> MatchDecision | None:
     bank_tokens: set[str] = set()
     tcmb_token = extract_tcmb_bank_token(description)
     if tcmb_token:
         bank_tokens.add(tcmb_token)
-    elif _has_explicit_virman_keyword(description):
+    elif allow_bank_name or _has_explicit_virman_keyword(description):
         bank_tokens.update(find_bank_keys_in_text(description))
     if not bank_tokens:
         return None
@@ -259,7 +270,7 @@ def match_self_company_virman(
 
     # (b) Açıklamada kendi başka 102.* IBAN'ımız veya hesap no sonekimiz eşleşiyorsa
     for iban in extract_ibans(row.description):
-        hit = match_bank_by_iban(iban, chart)
+        hit = match_bank_by_iban(iban, chart) or _pick_102_by_account_suffix(iban[-12:], open_102)
         if hit is not None and hit.code != bank_account_code:
             return MatchDecision(
                 account_code=hit.code,
@@ -295,7 +306,12 @@ def match_self_company_virman(
         chart=chart,
     ):
         return None
-    return _match_virman_by_bank_code(row.description, open_102, target_curr)
+    return _match_virman_by_bank_code(
+        row.description,
+        open_102,
+        target_curr,
+        allow_bank_name=bool(own_company_name),
+    )
 
 
 FORBIDDEN_770_PERSONNEL_WORDS = (
@@ -418,6 +434,7 @@ def match_generic_accounting_rule(
     *,
     bank_account_code: str = "",
     opposite_102_code: str | None = None,
+    memory: MemoryStore | None = None,
 ) -> MatchDecision | None:
     """Sabit hesap kodu olmadan mizan yapısına göre genel muhasebe kurallarını uygular."""
     if len(chart) == 0:
@@ -436,7 +453,7 @@ def match_generic_accounting_rule(
         return fx_dec
 
     # Vadeli mevduat (Açılış / Kapanış / Temdit Faiz Geliri / Temdit Stopajı)
-    td_dec = _match_time_deposit(row, folded, chart, bank_account_code)
+    td_dec = _match_time_deposit(row, folded, chart, bank_account_code, memory=memory)
     if td_dec is not None:
         return td_dec
 
@@ -451,7 +468,13 @@ def match_generic_accounting_rule(
         return loan_dec
 
     # 5b: Vadeli faiz geliri (642.*), stopaj (193.*), finansman faiz gideri (780.*)
-    interest_dec = _match_interest_and_tax(row, folded, chart)
+    interest_dec = _match_interest_and_tax(
+        row,
+        folded,
+        chart,
+        bank_account_code=bank_account_code,
+        memory=memory,
+    )
     if interest_dec is not None:
         return interest_dec
 
@@ -503,6 +526,8 @@ def _match_time_deposit(
     folded: str,
     chart: ChartOfAccounts,
     bank_account_code: str,
+    *,
+    memory: MemoryStore | None = None,
 ) -> MatchDecision | None:
     if any(kw in folded for kw in TIME_DEPOSIT_OPEN_CLOSE_KEYWORDS):
         demand_acc = _pick_same_bank_demand_102(row, chart, bank_account_code)
@@ -522,11 +547,12 @@ def _match_time_deposit(
     if not is_temdit:
         return None
     if row.direction == "in":
-        acc = find_unique_leaf(
+        acc = pick_interest_income_642_account(
             chart,
-            "642",
-            lambda a: "faiz" in fold_turkish(a.name),
-        ) or find_unique_leaf(chart, "642", lambda _a: True)
+            bank_account_code=bank_account_code,
+            description_text=folded,
+            memory=memory,
+        )
         if acc is not None:
             return MatchDecision(
                 account_code=acc.code,
@@ -538,11 +564,12 @@ def _match_time_deposit(
                 rule_id="interest_income_642",
             )
     if row.direction == "out":
-        acc = find_unique_leaf(
+        acc = pick_withholding_193_account(
             chart,
-            "193",
-            lambda a: any(w in fold_turkish(a.name) for w in ("stopaj", "vergi", "pesin")),
-        ) or find_unique_leaf(chart, "193", lambda _a: True)
+            bank_account_code=bank_account_code,
+            description_text=folded,
+            memory=memory,
+        )
         if acc is not None:
             return MatchDecision(
                 account_code=acc.code,
@@ -825,12 +852,16 @@ def _match_interest_and_tax(
     row: StatementRow,
     folded: str,
     chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
+    memory: MemoryStore | None = None,
 ) -> MatchDecision | None:
     if row.direction == "in" and any(kw in folded for kw in INTEREST_INCOME_KEYWORDS):
-        acc = find_unique_leaf(
+        acc = pick_interest_income_642_account(
             chart,
-            "642",
-            lambda a: "faiz" in fold_turkish(a.name),
+            bank_account_code=bank_account_code,
+            description_text=folded,
+            memory=memory,
         )
         if acc is not None:
             return MatchDecision(
@@ -847,10 +878,11 @@ def _match_interest_and_tax(
         and any(kw in folded for kw in WITHHOLDING_KEYWORDS)
         and any(ctx in folded for ctx in ("stopaj", "faiz", "vadeli", "temdit", "mevduat", "fon"))
     ):
-        acc = find_unique_leaf(
+        acc = pick_withholding_193_account(
             chart,
-            "193",
-            lambda a: any(w in fold_turkish(a.name) for w in ("stopaj", "vergi", "pesin")),
+            bank_account_code=bank_account_code,
+            description_text=folded,
+            memory=memory,
         )
         if acc is not None:
             return MatchDecision(
@@ -989,6 +1021,202 @@ def _match_pos_and_bank_fees(
                 rule_id="bank_fee_fallback",
             )
     return None
+
+
+_PAYROLL_EXCLUDE_WORDS = (
+    "avans",
+    "huzur",
+    "bes",
+    "emeklilik",
+    "ihbar",
+    "kidem",
+    "tazminat",
+    "ikramiye",
+    "nafaka",
+    "icra",
+)
+_PAYROLL_SUBTYPE_WORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("avans",), ("avans",)),
+    (("huzur",), ("huzur",)),
+    (("bes", "bireysel emeklilik"), ("bes", "emeklilik")),
+    (("ihbar",), ("ihbar",)),
+    (("kidem",), ("kidem",)),
+)
+
+
+def _pick_most_frequent_from_memory(
+    memory: MemoryStore | None,
+    allowed_codes: set[str],
+    keywords: tuple[str, ...],
+) -> str | None:
+    if memory is None or not allowed_codes:
+        return None
+    counts: dict[str, int] = {}
+    for key, entry in memory.mappings.items():
+        if not any(kw in key for kw in keywords):
+            continue
+        code = str(entry.get("account_code", "")).strip()
+        if code in allowed_codes:
+            counts[code] = counts.get(code, 0) + 1
+    if not counts:
+        return None
+    top_count = max(counts.values())
+    leaders = [code for code, cnt in counts.items() if cnt == top_count]
+    return leaders[0] if len(leaders) == 1 else None
+
+
+def _pick_bank_scoped_leaf(
+    chart: ChartOfAccounts,
+    prefix: str,
+    preferred_words: tuple[str, ...],
+    *,
+    bank_account_code: str = "",
+    description_text: str = "",
+    memory: MemoryStore | None = None,
+    memory_keywords: tuple[str, ...] = (),
+    exclude_substrings: tuple[str, ...] = (),
+    tie_break_word: str = "",
+) -> AccountInfo | None:
+    """Açık alt hesapları önce aktif `102` bankasıyla, sonra metin/hafızayla seçer."""
+    leaves = chart.leaf_accounts(prefix)
+    if not leaves:
+        return None
+    if len(leaves) == 1:
+        return leaves[0]
+
+    filtered = (
+        [a for a in leaves if not any(ex in fold_turkish(a.name) for ex in exclude_substrings)]
+        if exclude_substrings
+        else leaves
+    )
+    base = filtered or leaves
+    pool = [a for a in base if any(w in fold_turkish(a.name) for w in preferred_words)] or base
+
+    for bank_keys in (
+        chart.detect_account_bank_keys(bank_account_code) if bank_account_code else set(),
+        find_bank_keys_in_text(description_text),
+    ):
+        if not bank_keys:
+            continue
+        by_bank = [a for a in pool if account_matches_bank_keys(f"{a.code} {a.name}", bank_keys)]
+        if len(by_bank) == 1:
+            return by_bank[0]
+        if tie_break_word and by_bank:
+            narrowed = [a for a in by_bank if tie_break_word in fold_turkish(a.name)]
+            if len(narrowed) == 1:
+                return narrowed[0]
+
+    mem_code = _pick_most_frequent_from_memory(
+        memory,
+        {a.code for a in pool},
+        memory_keywords,
+    )
+    if mem_code is not None:
+        return chart.get(mem_code)
+    return pool[0] if len(pool) == 1 else None
+
+
+def pick_withholding_193_account(
+    chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
+    description_text: str = "",
+    memory: MemoryStore | None = None,
+) -> AccountInfo | None:
+    """Açık `193.*` stopaj hesabını önce banka anahtarıyla, sonra metin/hafızayla seçer."""
+    return _pick_bank_scoped_leaf(
+        chart,
+        "193",
+        ("stopaj", "mevduat", "faiz", "vergi", "pesin"),
+        bank_account_code=bank_account_code,
+        description_text=description_text,
+        memory=memory,
+        memory_keywords=("stopaj", "mevduat", "temdit", "faiz"),
+        exclude_substrings=("gecici vergi",),
+        tie_break_word="stopaj",
+    )
+
+
+def pick_interest_income_642_account(
+    chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
+    description_text: str = "",
+    memory: MemoryStore | None = None,
+) -> AccountInfo | None:
+    """Açık `642.*` faiz geliri hesabını önce banka anahtarıyla, sonra metin/hafızayla seçer."""
+    return _pick_bank_scoped_leaf(
+        chart,
+        "642",
+        ("faiz", "mevduat", "temdit", "repo"),
+        bank_account_code=bank_account_code,
+        description_text=description_text,
+        memory=memory,
+        memory_keywords=("faiz", "mevduat", "temdit", "repo"),
+        tie_break_word="faiz",
+    )
+
+
+def _word_present(word: str, folded: str) -> bool:
+    return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", folded) is not None
+
+
+def _pick_salary_candidate_pool(leaves: list[AccountInfo], folded: str) -> list[AccountInfo]:
+    for trigger_words, target_words in _PAYROLL_SUBTYPE_WORDS:
+        if any(_word_present(tw, folded) for tw in trigger_words):
+            hits = [
+                a
+                for a in leaves
+                if any(_word_present(w, fold_turkish(a.name)) for w in target_words)
+            ]
+            if hits:
+                return hits
+    general = [
+        a
+        for a in leaves
+        if not any(_word_present(ex, fold_turkish(a.name)) for ex in _PAYROLL_EXCLUDE_WORDS)
+    ]
+    if not general:
+        return leaves
+    by_salary_word = [
+        a for a in general if any(w in fold_turkish(a.name) for w in ("ucret", "maas"))
+    ]
+    if by_salary_word:
+        return by_salary_word
+    by_personnel = [a for a in general if "personel" in fold_turkish(a.name)]
+    return by_personnel or general
+
+
+def pick_payroll_335_account(
+    chart: ChartOfAccounts,
+    *,
+    description_text: str = "",
+    memory: MemoryStore | None = None,
+) -> tuple[AccountInfo | None, bool, str]:
+    """Açık `335.*` maaş/avans hesabını alt tür filtresi ve hafıza önceliğiyle seçer."""
+    leaves = chart.leaf_accounts("335")
+    if not leaves:
+        return None, True, ""
+    if len(leaves) == 1:
+        return leaves[0], False, ""
+
+    folded = fold_turkish(description_text)
+    pool = _pick_salary_candidate_pool(leaves, folded)
+    if len(pool) == 1:
+        return pool[0], False, ""
+
+    candidate_codes = {a.code for a in pool}
+    mem_code = _pick_most_frequent_from_memory(
+        memory,
+        candidate_codes,
+        ("maas", "ucret", "bordro", "personel", "avans"),
+    )
+    chosen = chart.get(mem_code) if mem_code is not None else None
+    if chosen is None:
+        chosen = sorted(pool, key=lambda a: (len(a.name), a.code))[0]
+    others = ", ".join(a.code for a in pool if a.code != chosen.code)
+    note = f"Birden fazla 335.* adayı var (diğerleri: {others})"
+    return chosen, True, note
 
 
 def _pick_fallback_fee_account(chart: ChartOfAccounts) -> AccountInfo | None:

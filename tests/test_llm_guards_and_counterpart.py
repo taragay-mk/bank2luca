@@ -323,3 +323,108 @@ def test_leading_ucret_try_uz_fee_and_generic_trade_stop_words() -> None:
         reason="genel kisaltmalar benziyor",
     )
     assert _validate_post_llm_decision(cari_row, bad_cari, chart) is None
+
+
+def test_abbreviated_long_registry_name_matches_320_over_159_and_ranks_first() -> None:
+    """`İBAN MERKEZ NEZDİNDEKİ ... NAK.İNŞ.TURZ.` uzun unvanlı `320.*` hesabını bulur."""
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(
+                code="159.01.0001",
+                name=(
+                    "ORNEKMAVI PETROL NAKLİYE İNŞAAT TURİZM GIDA DEMİR ÇELİK "
+                    "SANAYİ VE TİCARET LİMİTED ŞİRKETİ"
+                ),
+            ),
+            AccountInfo(
+                code="320.01.0001",
+                name=(
+                    "ORNEKMAVI PETROL NAKLİYE İNŞAAT TURİZM GIDA DEMİR ÇELİK "
+                    "SANAYİ VE TİCARET LİMİTED ŞİRKETİ"
+                ),
+            ),
+            AccountInfo(
+                code="320.02.0001",
+                name="BASKA PETROL NAKLİYAT İNŞAAT TURİZM SAN. VE TİC. LTD. ŞTİ.",
+            ),
+        ]
+    )
+    desc = "İBAN MERKEZ NEZDİNDEKİ ORNEKMAVI PETROL NAK.İNŞ.TURZ.TİC LTD ŞTİ - Giden TRANSFER"
+    dec = chart.match_counterpart(desc, direction="out")
+    assert dec is not None
+    assert dec.account_code == "320.01.0001"
+    assert dec.source == "chart"
+
+    # search() de her iki doğru hesabı en üst sıraya getirmeli
+    top = chart.search(desc, limit=3)
+    assert {a.code for a in top[:2]} == {"159.01.0001", "320.01.0001"}
+
+
+def test_contiguous_own_company_strip_try_currency_tiebreak_and_mid_truncation() -> None:
+    """Bitişik kendi unvan soyma, TRY/USD kardeş ayrımı ve satır içi kesik kelime testi."""
+    own = "ORNEK ANA LOJİSTİK A.Ş."
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(
+                code="120.01.0001",
+                name="KUZEY NAKLİYAT LOJİSTİK SAN. VE TİC. LTD. ŞTİ.",
+            ),
+            AccountInfo(
+                code="120.02.0001",
+                name="ORNEK YAN LOJİSTİK ANONİM ŞİRKETİ",
+            ),
+            AccountInfo(
+                code="320.02.0001",
+                name="ORNEK YAN LOJİSTİK ANONİM ŞİRKETİ",
+            ),
+            AccountInfo(
+                code="120.03.0001.TRY",
+                name="DEMO AGRO TRY",
+                currency="TRY",
+                currency_explicit=True,
+            ),
+            AccountInfo(
+                code="120.03.0001.USD",
+                name="DEMO AGRO USD",
+                currency="USD",
+                currency_explicit=True,
+            ),
+            AccountInfo(
+                code="120.04.0001",
+                name="GUL YILDIZ NAKLİYAT OTOMOTİV İNŞAAT TURİZM GIDA SAN. VE TİC. LTD. ŞTİ.",
+            ),
+        ]
+    )
+
+    # 1) Kendi unvanındaki "LOJİSTİK" başka cariden silinmemeli
+    dec1 = chart.match_counterpart(
+        "2026000170 nakliye faturası bedeli KUZEY NAKLİYAT LOJİSTİK",
+        direction="out",
+        own_company_name=own,
+    )
+    assert dec1 is not None and dec1.account_code == "120.01.0001"
+
+    # 2) Kendi unvanındaki "ORNEK" ve "LOJİSTİK" grup/kardeş şirketten silinmemeli
+    dec2 = chart.match_counterpart(
+        "ORNEK YAN LOJİSTİK A.Ş. - Gelen havale",
+        direction="in",
+        own_company_name=own,
+    )
+    assert dec2 is not None and dec2.account_code == "120.02.0001"
+
+    # 3) TRY hareket .TRY kardeş hesabını .USD üzerinde seçmeli
+    dec_try = chart.match_counterpart(
+        "INV2026-100 FATURALAR DEMO AGRO TARIM GIDA",
+        direction="in",
+        preferred_currency="TRY",
+        own_company_name=own,
+    )
+    assert dec_try is not None and dec_try.account_code == "120.03.0001.TRY"
+
+    # 4) Satır içi kesik kelime ("OTOMOTİ" -> "OTOMOTİV") ve kısa 1. kelime + 2. kelime eşleşmesi
+    dec_trunc = chart.match_counterpart(
+        "GUL YILDIZ NAKLİYAT OTOMOTİ INV2026000176 ft. ödemesi ( Türkiye Cumhuriyeti GUL YILDIZ",
+        direction="in",
+        own_company_name=own,
+    )
+    assert dec_trunc is not None and dec_trunc.account_code == "120.04.0001"

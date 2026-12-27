@@ -76,6 +76,15 @@ COMPANY_STOP_WORDS = LEGAL_SUFFIX_STOP_WORDS | frozenset(
         "alacaklar",
         "saticilar",
         "alicilar",
+        "iban",
+        "merkez",
+        "nezdindeki",
+        "giden",
+        "gelen",
+        "transfer",
+        "tarafina",
+        "hesabina",
+        "hesabindan",
     }
 )
 
@@ -97,27 +106,128 @@ COUNTERPART_NOISE_RE = re.compile(
 )
 TURKISH_ABBR_EXPANSIONS: dict[str, str] = {
     "ins": "insaat",
+    "nak": "nakliye",
+    "nakl": "nakliye",
+    "nakliyat": "nakliye",
     "tas": "tasiyicilar",
+    "turz": "turizm",
+    "tur": "turizm",
+    "gid": "gida",
+    "taah": "taahhut",
+    "oto": "otomotiv",
+    "loj": "lojistik",
+    "tek": "teknoloji",
+    "elek": "elektrik",
     "koop": "kooperatifi",
     "san": "sanayi",
     "tic": "ticaret",
 }
 
 
+def _strip_own_company_phrase(text: str, own_company_name: str) -> str:
+    """Kendi unvanı yalnızca bitişik öbek olarak siler; başka carilerin kelimesini korur."""
+    own_core = [
+        tok
+        for tok in re.sub(r"[^a-z0-9 ]+", " ", fold_turkish(own_company_name)).split()
+        if len(tok) >= 2 and not tok.isdigit() and tok not in LEGAL_SUFFIX_STOP_WORDS
+    ]
+    if len(own_core) < 2:
+        return text
+    raw_words = text.split()
+    folded_words = [re.sub(r"[^a-z0-9]+", "", fold_turkish(w)) for w in raw_words]
+    kept: list[str] = []
+    idx = 0
+    span = len(own_core)
+    while idx < len(raw_words):
+        if idx + span <= len(raw_words) and folded_words[idx : idx + span] == own_core:
+            idx += span
+            while idx < len(raw_words) and folded_words[idx] in LEGAL_SUFFIX_STOP_WORDS:
+                idx += 1
+            continue
+        kept.append(raw_words[idx])
+        idx += 1
+    return " ".join(kept)
+
+
+# En üst öncelikli evrensel temizlik kalıpları (tüm bankalarda ortak)
+UNIVERSAL_DATE_RE = re.compile(
+    r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\b"
+    r"|\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b"
+    r"|\b\d{1,2}:\d{2}(?::\d{2})?\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_REF_NO_RE = re.compile(
+    r"(?:sorgu|referans|ref|fi[şs]|m[üu][şs]teri|dekont|i[şs]lem|s[öo]zle[şs]me\s+hesap|hesap)\s*"
+    r"(?:no['’]?lu|nolu|numaras[ıi]|no)\s*[:=]?\s*[a-zA-Z0-9\-/]*"
+    r"|\b\d{4}-\d{5}\b"
+    r"|\b(?:v\.?\s*d\.?|vergi\s+dairesi)\s*:?\s*[^.,;\-\r\n]+?(?=\s*(?:v\.?\s*n\.?|vkn|tckn|sorgu|ref|tr\d|[.,;\-]|$))"
+    r"|\b(?:v\.?\s*n\.?|vkn|tckn)\s*:?\s*\d{10,11}\b"
+    r"|\b\d{6,}\s*(?:sorgu|referans|ref)\s*(?:no['’]?lu|nolu)\b"
+    r"|\b(?:ad\s+soyad|son\s+[öo]deme\s+tarihi|son\s+tarihi)\s*:[^,\r\n]*"
+    r"|\bfatura\s+tutar[ıi]\s*:\s*[\d.,]+\s*(?:TL|TRY|USD|EUR|GBP|CHF)?",
+    re.IGNORECASE,
+)
+UNIVERSAL_BRANCH_RE = re.compile(
+    r"(?:^|[\s,.\-/])(?:[şs]ube(?:\s+ad[ıi])?|[şs]b\.?)\s*:\s*[^.,;\-\r\n]+?"
+    r"(?=\s*(?:[.,;\-/]|v\.?\s*n\.?|v\.?\s*d\.?|sorgu|tr\d|nezdinde|$))"
+    r"|\b[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]+\s+(?:[şs]ubesi|subesi|[şs]b\.?)\b"
+    r"|\b(?:subesi|[şs]ubesi|sube|[şs]ube)\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_FILLER_PHRASES_RE = re.compile(
+    r"\bcari\s+hesab[ae]\s+mahsuben\b"
+    r"|\bhesab[ae]\s+mahsuben\b"
+    r"|\bcari\s+hesab[ae]\s+istinaden\b"
+    r"|\banl[ıi]k\s+[öo]deme\b"
+    r"|\bltd\.?\s*[şs]ti\.?\b"
+    r"|\ba\.?\s*[şs]\.?(?=\s|$|[.,;\-)/])"
+    r"|\bt[üu]rkiye(?:\s+cumhuriyeti)?\b"
+    r"|\b(?:hesab[ıi]ndan|hesab[ıi]na|taraf[ıi]ndan|taraf[ıi]na|gelen|giden|yap[ıi]lan|"
+    r"yap[ıi]lm[ıi][şs]t[ıi]r|fast|eft|havale|transfer|[öo]demesi|[öo]deme|bedeli|bedel|"
+    r"limited|anonim|[şs]irketi|[şs]irket|sanayi|ticaret|ithalat|ihracat|"
+    r"san\.?|tic\.?|ith\.?|ihr\.?|ltd\.?|[şs]ti\.?|tarihli|nolu|no['’]?lu|"
+    r"iban|merkez|nezdindeki|nezdinde|ve)\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_NUMBER_RE = re.compile(r"\b\d{6,}\b")
+INVOICE_NO_EXTRACT_RE = re.compile(
+    r"(?:fatura\s*no|ft\.?\s*no)\s*:?\s*([A-Z0-9][A-Z0-9\-/]{4,})"
+    r"|\b([A-Z]{2,5}20\d{2}\d{5,})(?:nolu)?\b"
+    r"|\b(20\d{2}\d{5,})(?=\s+(?:nakliye|fatura|ft)\b)",
+    re.IGNORECASE,
+)
+
+
+def extract_invoice_ref(text: str) -> str:
+    """Açıklamadan fatura numarasını (`Fatura No:...` / `ABC20260000123`) koruyarak çıkarır."""
+    if not text:
+        return ""
+    match = INVOICE_NO_EXTRACT_RE.search(text)
+    if not match:
+        return ""
+    return (match.group(1) or match.group(2) or match.group(3) or "").strip()
+
+
 def strip_counterpart_noise(text: str, *, own_company_name: str = "") -> str:
-    """Cari karşılaştırmasından önce `T.C.`, e-Fatura no, `mahsuben` ve kendi unvanı soyar."""
-    cleaned = TOXIC_PHRASES_RE.sub(" ", text or "")
+    """En üst öncelikli evrensel temizlik: tarih, ref/IBAN/VKN, kendi unvan, dolgu ve ekler."""
+    inv_ref = extract_invoice_ref(text)
+    cleaned = text or ""
+    cleaned = IBAN_INLINE_RE.sub(" ", cleaned)
+    cleaned = IBAN_RE.sub(" ", cleaned)
+    cleaned = UNIVERSAL_DATE_RE.sub(" ", cleaned)
+    cleaned = UNIVERSAL_REF_NO_RE.sub(" ", cleaned)
+    cleaned = UNIVERSAL_BRANCH_RE.sub(" ", cleaned)
+    cleaned = TOXIC_PHRASES_RE.sub(" ", cleaned)
     cleaned = COUNTERPART_NOISE_RE.sub(" ", cleaned)
     if own_company_name:
-        own_tokens = extract_core_company_tokens(own_company_name)
-        if own_tokens:
-            parts = []
-            for tok in re.sub(r"[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9 ]+", " ", cleaned).split():
-                if fold_turkish(tok) in own_tokens:
-                    continue
-                parts.append(tok)
-            cleaned = " ".join(parts)
-    return re.sub(r"\s+", " ", cleaned).strip()
+        cleaned = _strip_own_company_phrase(cleaned, own_company_name)
+    cleaned = UNIVERSAL_NUMBER_RE.sub(" ", cleaned)
+    cleaned = UNIVERSAL_FILLER_PHRASES_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"(?<!\d)\.(?!\d)", " ", cleaned)
+    result = re.sub(r"\s+", " ", cleaned).strip(" -|,.:/()")
+    if inv_ref and inv_ref.lower() not in result.lower():
+        return f"{result} {inv_ref}".strip() if result else inv_ref
+    return result
 
 
 def expand_counterpart_tokens(text: str) -> list[str]:

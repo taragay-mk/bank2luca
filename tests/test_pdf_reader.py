@@ -287,7 +287,7 @@ def test_g_participation_bank_sanitizer_and_gayrinakdi_fee_rule() -> None:
         own_company="ORNEK SIRKET A.S.",
         direction="in",
     )
-    assert "GAMMA TİC." in f_party
+    assert f_party == "GAMMA"
 
     assert (
         is_self_transfer_description(

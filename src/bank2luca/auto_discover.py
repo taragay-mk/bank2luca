@@ -390,7 +390,7 @@ def _detect_csv_bank_profile(path: Path, header_blob: str) -> str | None:
 
 def _detect_xlsx_bank_profile(header_blob: str) -> str | None:
     signatures: tuple[tuple[str, tuple[str, ...]], ...] = (
-        ("vakifbank_xlsx", ("hareket tarih", "b a", "islem no", "tckn")),
+        ("vakifbank_xlsx", ("hareket tarih", "b a", "islem no", "tutar")),
         ("qnb_xlsx", ("islem tarihi", "valor tarihi", "fis aciklama", "b a")),
         ("isbank_xlsx", ("tarih saat", "ek hesap bakiyesi", "islem tutari")),
         ("garanti_xlsx", ("etiket", "dekont no", "tutar", "bakiye")),

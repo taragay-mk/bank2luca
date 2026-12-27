@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import re
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -18,7 +17,6 @@ from bank2luca.pdf_reader import OWN_COMPANY_RE, read_pdf_first_page_text
 from bank2luca.sanitizer import extract_own_company_name
 from bank2luca.tabular import fold_turkish, read_tabular_rows
 
-VKN_RE = re.compile(r"\b(\d{10,11})\b")
 ZIP_READ_ERRORS = (OSError, zipfile.BadZipFile, RuntimeError, zlib.error, KeyError, ValueError)
 TABULAR_READ_ERRORS = (OSError, ValueError, KeyError, zipfile.BadZipFile)
 
@@ -29,7 +27,6 @@ class CompanyIdentity:
 
     name: str
     core_tokens: frozenset[str]
-    vkn: str = ""
     source: str = ""
 
 
@@ -41,41 +38,26 @@ def is_clearly_different_company(candidate: str, identity: CompanyIdentity) -> b
     return len(c_tokens & identity.core_tokens) == 0
 
 
-def _extract_entity_from_xml_bytes(data: bytes) -> tuple[str, str]:
+def _extract_entity_from_xml_bytes(data: bytes) -> str:
     try:
         root = ET.fromstring(data)
     except ET.ParseError:
-        return "", ""
-    name = ""
-    vkn = ""
+        return ""
     for el in root.iter():
-        tag = local_tag(el.tag)
-        if tag in ("entityName", "legalName", "organizationName") and el.text and not name:
-            name = el.text.strip()
-        if tag == "uniqueID" and el.text and not vkn:
-            m = VKN_RE.search(el.text)
-            if m:
-                vkn = m.group(1)
-        if name and vkn:
-            break
-    if not name:
-        for el in root.iter():
-            if local_tag(el.tag) == "organizationIdentifiers" and el.text:
-                m = VKN_RE.search(el.text)
-                if m and not vkn:
-                    vkn = m.group(1)
-    return name, vkn
+        if local_tag(el.tag) in ("entityName", "legalName", "organizationName") and el.text:
+            return el.text.strip()
+    return ""
 
 
 def _identity_from_edefter(discovered: DiscoveredFiles) -> CompanyIdentity | None:
     for xml_path in discovered.journals_xml:
         try:
-            name, vkn = _extract_entity_from_xml_bytes(xml_path.read_bytes())
+            name = _extract_entity_from_xml_bytes(xml_path.read_bytes())
         except OSError:
             continue
         tokens = extract_core_company_tokens(name)
         if tokens:
-            return CompanyIdentity(name=name, core_tokens=tokens, vkn=vkn, source="edefter_xml")
+            return CompanyIdentity(name=name, core_tokens=tokens, source="edefter_xml")
     for zip_path in discovered.edefter_zips:
         ident = _identity_from_edefter_zip(zip_path)
         if ident is not None:
@@ -86,11 +68,11 @@ def _identity_from_edefter(discovered: DiscoveredFiles) -> CompanyIdentity | Non
 def _identity_from_zip_member(filename: str, data: bytes) -> CompanyIdentity | None:
     if not is_yevmiye_xml_member(filename, data[:8192]):
         return None
-    name, vkn = _extract_entity_from_xml_bytes(data)
+    name = _extract_entity_from_xml_bytes(data)
     tokens = extract_core_company_tokens(name)
     if not tokens:
         return None
-    return CompanyIdentity(name=name, core_tokens=tokens, vkn=vkn, source="edefter_zip")
+    return CompanyIdentity(name=name, core_tokens=tokens, source="edefter_zip")
 
 
 def _identity_from_edefter_zip(zip_path: Path) -> CompanyIdentity | None:

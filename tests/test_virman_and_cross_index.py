@@ -326,3 +326,56 @@ def test_virman_registry_skips_rateless_fx_rows() -> None:
         )
         is None
     )
+
+
+def test_own_company_iban_suffix_and_explicit_phrases_resolve_virman() -> None:
+    """Maskeli IBAN olmayan kendi `102.*` hesap soneki ve `şirket hesabına` virman çözümü."""
+    from bank2luca.rules_engine import match_self_company_virman
+
+    own = "ORNEK HOLDING DEMIR A.S."
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="102.01.0001", name="112233 Alternatifbank TL", currency="TRY"),
+            AccountInfo(
+                code="102.01.1001",
+                name="445566 Alternatifbank USD",
+                currency="USD",
+                currency_explicit=True,
+            ),
+            AccountInfo(code="102.02.0001", name="Anadolubank TRY", currency="TRY"),
+        ]
+    )
+
+    # 1) TR00...445566 (maskeli IBAN etiketi yok, hesap adında sadece 445566 var)
+    row_iban = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 8, 28),
+        description=(
+            "ORNEK HOLDING DEMIR ANONIM SIRKETI "
+            "TR00 0012 4000 0000 0000 4455 66 nolu hesabından "
+            "TR00 0012 4000 0000 0000 1122 33 nolu hesabına"
+        ),
+        amount=Decimal("100000.00"),
+        direction="in",
+        currency="TRY",
+    )
+    d1 = match_self_company_virman(
+        row_iban, chart, own_company_name=own, bank_account_code="102.01.0001"
+    )
+    assert d1 is not None and d1.account_code == "102.01.1001"
+
+    # 2) `şirket hesabına` + hedef TCMB banka adı (Anadolubank)
+    row_bank = StatementRow(
+        row_index=2,
+        txn_date=date(2026, 8, 29),
+        description=(
+            "şirket hesabına ORNEK HOLDING DEMIR ANONIM SIRKETI hesabından Anadolubank hesabına"
+        ),
+        amount=Decimal("-5000.00"),
+        direction="out",
+        currency="TRY",
+    )
+    d2 = match_self_company_virman(
+        row_bank, chart, own_company_name=own, bank_account_code="102.01.0001"
+    )
+    assert d2 is not None and d2.account_code == "102.02.0001"
