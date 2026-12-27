@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
+import zipfile
 from pathlib import Path
 
 from openpyxl import Workbook
 
 from bank2luca.chart import ChartOfAccounts
-from bank2luca.journal_learner import learn_from_journal_file
+from bank2luca.journal_learner import learn_from_journal_file, read_edefter_zip
 from bank2luca.memory import MemoryStore
 
 
@@ -122,3 +124,74 @@ def test_learn_from_luca_yevmiye_xlsx(tmp_path: Path) -> None:
     dec = memory.lookup("Beta Müşteri Tahsilat", direction="in")
     assert dec is not None
     assert dec.account_code == "120.01.005"
+
+
+def test_learn_from_edefter_zip_reads_only_yevmiye_and_skips_reingest(tmp_path: Path) -> None:
+    yevmiye_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+            xmlns:gl-cor="http://www.xbrl.org/int/gl/cor/2006-10-25">
+  <gl-cor:accountingEntries>
+    <gl-cor:entryHeader>
+      <gl-cor:entryNumber>201</gl-cor:entryNumber>
+      <gl-cor:enteredDate>2026-12-10</gl-cor:enteredDate>
+      <gl-cor:entryComment>Gama Lojistik Fatura Ödemesi</gl-cor:entryComment>
+      <gl-cor:entryDetail>
+        <gl-cor:account>
+          <gl-cor:accountMainID>320.02.001</gl-cor:accountMainID>
+          <gl-cor:accountMainDescription>Gama Lojistik</gl-cor:accountMainDescription>
+        </gl-cor:account>
+        <gl-cor:amount>2500.00</gl-cor:amount>
+        <gl-cor:debitCreditCode>D</gl-cor:debitCreditCode>
+      </gl-cor:entryDetail>
+      <gl-cor:entryDetail>
+        <gl-cor:account>
+          <gl-cor:accountMainID>102.01.001</gl-cor:accountMainID>
+          <gl-cor:accountMainDescription>Örnek Banka</gl-cor:accountMainDescription>
+        </gl-cor:account>
+        <gl-cor:amount>2500.00</gl-cor:amount>
+        <gl-cor:debitCreditCode>C</gl-cor:debitCreditCode>
+      </gl-cor:entryDetail>
+    </gl-cor:entryHeader>
+  </gl-cor:accountingEntries>
+</xbrli:xbrl>
+""".encode()
+
+    # Kebir ve Berat XML dosyaları yanlışlıkla okunmamalı
+    kebir_xml = yevmiye_xml.replace(b"Gama Lojistik", b"YANLIS KEBIR")
+    berat_xml = yevmiye_xml.replace(b"Gama Lojistik", b"YANLIS BERAT")
+
+    nested_buf = io.BytesIO()
+    with zipfile.ZipFile(nested_buf, "w") as nested_zf:
+        nested_zf.writestr(
+            "0000000000-202612-Y-000002.xml",
+            yevmiye_xml.replace(b"Gama Lojistik", b"Delta Kargo"),
+        )
+
+    zip_path = tmp_path / "202612_edefter.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("0000000000-202612-Y-000001.xml", yevmiye_xml)
+        zf.writestr("0000000000-202612-K-000001.xml", kebir_xml)
+        zf.writestr("0000000000-202612-YB-000001.xml", berat_xml)
+        zf.writestr("0000000000-202612-KB-000001.xml", berat_xml)
+        zf.writestr("ic_paket.zip", nested_buf.getvalue())
+
+    entries = read_edefter_zip(zip_path)
+    descriptions = " ".join(e.description for e in entries)
+    assert "Gama Lojistik" in descriptions
+    assert "Delta Kargo" in descriptions
+    assert "YANLIS KEBIR" not in descriptions
+    assert "YANLIS BERAT" not in descriptions
+
+    memory = MemoryStore()
+    first = learn_from_journal_file(zip_path, memory)
+    assert first["kind"] == "edefter_zip"
+    assert first["skipped"] is False
+    assert first["learned"] == 2
+    assert memory.is_file_ingested(zip_path, kind="edefter_zip")
+
+    dec = memory.lookup("Gama Lojistik Fatura Ödemesi", direction="out")
+    assert dec is not None
+    assert dec.account_code == "320.02.001"
+
+    second = learn_from_journal_file(zip_path, memory)
+    assert second["skipped"] is True
