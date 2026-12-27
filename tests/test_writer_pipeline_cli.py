@@ -139,7 +139,7 @@ def test_cli_auto_pwd_and_empty_bank_account_rejected(
     assert exit_run_empty == 2
 
     # Parametresiz PWD akışı geçerli banka kodu ile çalışmalı
-    exit_auto = main(["--bank-account", "102.01.001"])
+    exit_auto = main(["--bank-account", "102.01.001", "--no-llm"])
     assert exit_auto == 0
     assert any(p.name.endswith("_luca_fis.xlsx") for p in (tmp_path / "output").iterdir())
     assert any(p.name.endswith("_inceleme_raporu.xlsx") for p in (tmp_path / "output").iterdir())
@@ -179,9 +179,12 @@ def test_cli_auto_detects_profile_and_respects_override(
     monkeypatch.setattr(cli_mod, "run_statement_pipeline", spy_run)
 
     # --profile verilmediğinde auto_discover.detect_statement_profile() sonucu kullanılmalı
-    assert main(["--bank-account", "102.01.001"]) == 0
+    assert main(["--bank-account", "102.01.001", "--no-llm"]) == 0
     assert seen_profiles[-1] == "garanti_xlsx"
 
     # --profile açıkça verildiğinde kullanıcının seçtiği profil zorunlu kullanılmalı
-    assert main(["--bank-account", "102.01.001", "--profile", "signed_amount", "--force"]) == 0
+    assert (
+        main(["--bank-account", "102.01.001", "--profile", "signed_amount", "--force", "--no-llm"])
+        == 0
+    )
     assert seen_profiles[-1] == "signed_amount"

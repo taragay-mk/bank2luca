@@ -12,9 +12,18 @@ from rich.table import Table
 
 from bank2luca import __version__
 from bank2luca.assets import list_builtin_profiles
-from bank2luca.auto_discover import detect_statement_profile, discover_workspace_files
+from bank2luca.auto_discover import (
+    DiscoveredFiles,
+    detect_statement_profile,
+    discover_directory,
+)
 from bank2luca.journal_learner import learn_from_journal_file
-from bank2luca.llm_client import DEFAULT_OLLAMA_BASE_URL, OllamaClient
+from bank2luca.llm_client import (
+    DEFAULT_OLLAMA_BASE_URL,
+    OllamaClient,
+    OllamaConfig,
+    ensure_ollama_ready,
+)
 from bank2luca.memory import MemoryStore
 from bank2luca.models import PipelineResult
 from bank2luca.pipeline import load_or_refresh_chart, run_statement_pipeline
@@ -52,12 +61,20 @@ def _require_bank_account_code(code: str | None) -> str:
     return cleaned
 
 
-def _build_llm_client(args: argparse.Namespace) -> OllamaClient | None:
+def _prepare_llm(args: argparse.Namespace, llm_config: OllamaConfig) -> bool:
     if getattr(args, "no_llm", False):
-        return None
-    if not getattr(args, "llm", False):
-        return None
-    return OllamaClient(
+        return False
+    auto_start = not getattr(args, "no_auto_start_ollama", False)
+    status = ensure_ollama_ready(llm_config, auto_start=auto_start)
+    if status.started_process:
+        console.print(f"[cyan]Ollama arka planda başlatıldı (model: {status.model or '-'})[/cyan]")
+    if status.warning:
+        console.print(f"[yellow]Uyarı:[/yellow] {status.warning}")
+    return status.available
+
+
+def _build_ollama_config(args: argparse.Namespace) -> OllamaConfig:
+    return OllamaConfig(
         base_url=getattr(args, "ollama_url", DEFAULT_OLLAMA_BASE_URL),
         model=getattr(args, "model", None) or None,
     )
@@ -115,24 +132,56 @@ def _run_single_auto_statement(
     )
 
 
+def _rel_display(path: Path, root: Path | None) -> str:
+    if root is None:
+        return path.name
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return path.name
+
+
+def _print_discovered(discovered: DiscoveredFiles) -> None:
+    rows: list[tuple[str, Path]] = [
+        *[("Hesap Planı", p) for p in discovered.charts],
+        *[("e-Defter XML", p) for p in discovered.journals_xml],
+        *[("Yevmiye XLSX", p) for p in discovered.journals_xlsx],
+        *[("GİB e-Defter ZIP", p) for p in discovered.edefter_zips],
+        *[("Banka Ekstresi", p) for p in discovered.statements],
+    ]
+    if not rows:
+        return
+    table = Table(title="Keşfedilen Dosyalar")
+    table.add_column("Tür", style="cyan")
+    table.add_column("Yol", style="white")
+    for label, path in rows:
+        table.add_row(label, _rel_display(path, discovered.root))
+    console.print(table)
+
+
 def _cmd_auto(args: argparse.Namespace) -> int:
     workspace = WorkspacePaths.from_root(Path.cwd())
     workspace.ensure_dirs()
-    discovered = discover_workspace_files(workspace.root, recursive=False)
+    discovered = discover_directory(workspace.root, max_depth=3)
+    _print_discovered(discovered)
     chart_path = discovered.charts[0] if discovered.charts else None
     if chart_path is not None:
         chart, _ = load_or_refresh_chart(workspace, chart_path=chart_path)
         console.print(
-            f"[green]Hesap planı önbelleğe alındı:[/green] {chart_path.name} ({len(chart)})"
+            f"[green]Hesap planı önbelleğe alındı:[/green] "
+            f"{_rel_display(chart_path, discovered.root)} ({len(chart)})"
         )
 
-    journal_files = [*discovered.journals_xml, *discovered.journals_xlsx]
+    journal_files = discovered.journal_files
     if journal_files:
         memory = MemoryStore.load(workspace.memory_path)
         for journal in journal_files:
             info = learn_from_journal_file(journal, memory, force=False)
             if not info["skipped"]:
-                console.print(f"[green]Öğrenildi:[/green] {journal.name} ({info['learned']} kayıt)")
+                console.print(
+                    f"[green]Öğrenildi:[/green] {_rel_display(journal, discovered.root)} "
+                    f"({info['learned']} kayıt)"
+                )
         memory.save()
 
     if not discovered.statements:
@@ -141,7 +190,16 @@ def _cmd_auto(args: argparse.Namespace) -> int:
 
     configured_code = _require_bank_account_code(getattr(args, "bank_account", None))
     profile_override = (getattr(args, "profile", None) or "").strip() or None
-    llm_client = _build_llm_client(args)
+    llm_config = _build_ollama_config(args)
+    llm_client = (
+        OllamaClient(
+            base_url=llm_config.base_url,
+            model=llm_config.model,
+            timeout=llm_config.timeout,
+        )
+        if _prepare_llm(args, llm_config)
+        else None
+    )
     for statement in discovered.statements:
         result = _run_single_auto_statement(
             statement_path=statement,
@@ -169,7 +227,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
     bank_code = _prompt_bank_account_code(supplied_code or profile.bank_account_code)
     chart_path = Path(args.chart) if args.chart else None
     out_dir = Path(args.output) if args.output else None
-    llm_client = _build_llm_client(args)
+    llm_config = _build_ollama_config(args)
+    llm_client = (
+        OllamaClient(
+            base_url=llm_config.base_url,
+            model=llm_config.model,
+            timeout=llm_config.timeout,
+        )
+        if _prepare_llm(args, llm_config)
+        else None
+    )
 
     result = run_statement_pipeline(
         statement_path=statement_path,
@@ -191,8 +258,8 @@ def _cmd_learn(args: argparse.Namespace) -> int:
     memory = MemoryStore.load(workspace.memory_path)
     targets = [Path(p) for p in args.files]
     if not targets:
-        discovered = discover_workspace_files(workspace.root, recursive=False)
-        targets = [*discovered.journals_xml, *discovered.journals_xlsx]
+        discovered = discover_directory(workspace.root, max_depth=3)
+        targets = discovered.journal_files
     if not targets:
         console.print("[yellow]Öğrenilecek yevmiye/e-Defter dosyası bulunamadı.[/yellow]")
         return 0
@@ -278,6 +345,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--llm", action="store_true", help="Eşleşmeyen satırlar için Ollama kullan")
     parser.add_argument("--no-llm", action="store_true", help="Ollama desteğini devre dışı bırak")
     parser.add_argument(
+        "--no-auto-start-ollama",
+        action="store_true",
+        help="Ollama kapalıysa arka planda otomatik başlatma",
+    )
+    parser.add_argument(
         "--ollama-url",
         default=DEFAULT_OLLAMA_BASE_URL,
         help="Ollama sunucu adresi",
@@ -299,6 +371,11 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("-o", "--output", help="Çıktı klasörü")
     run_p.add_argument("--llm", action="store_true", help="Eşleşmeyen satırlar için Ollama kullan")
     run_p.add_argument("--no-llm", action="store_true", help="Ollama desteğini devre dışı bırak")
+    run_p.add_argument(
+        "--no-auto-start-ollama",
+        action="store_true",
+        help="Ollama kapalıysa arka planda otomatik başlatma",
+    )
     run_p.add_argument("--ollama-url", default=DEFAULT_OLLAMA_BASE_URL)
     run_p.add_argument("--model")
     run_p.add_argument("--force", action="store_true")

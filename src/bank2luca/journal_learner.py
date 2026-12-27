@@ -1,8 +1,11 @@
-"""GİB e-Defter XML ve Luca Yevmiye XLSX dosyalarından hesap eşleştirmesi öğrenimi."""
+"""GİB e-Defter XML/ZIP ve Luca Yevmiye XLSX dosyalarından hesap eşleştirmesi öğrenimi."""
 
 from __future__ import annotations
 
+import io
 import xml.etree.ElementTree as ET
+import zipfile
+import zlib
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -29,6 +32,14 @@ YEVMİYE_ALIASES: dict[str, tuple[str, ...]] = {
     "credit": ("alacak", "alacak tutari", "credit"),
 }
 
+EXCLUDED_EDEFTER_MARKERS = ("-K-", "-YB-", "-KB-")
+EDEFTER_XML_SIGNATURES = (
+    "<edefter:defter",
+    "<gl-cor:accountingEntries",
+    "accountingEntries",
+    "<gl-cor:entryHeader",
+)
+
 
 def local_tag(tag: str) -> str:
     """XML etiketinden namespace önekini kaldırır."""
@@ -43,10 +54,27 @@ def find_child_text(element: ET.Element, target_name: str) -> str:
     return ""
 
 
-def parse_edefter_xml(path: Path) -> list[JournalEntry]:
-    """GİB e-Defter Yevmiye XML dosyasını `JournalEntry` listesi olarak okur."""
-    tree = ET.parse(path)
-    root = tree.getroot()
+def is_yevmiye_xml_member(name: str, head_bytes: bytes = b"") -> bool:
+    """Dosya adı veya XML başlangıcına göre Yevmiye Defteri XML'i olup olmadığını belirler.
+
+    Kebir (`-K-`) ve Berat (`-YB-`, `-KB-`) dosyaları açıkça hariç tutulur.
+    """
+    upper_name = Path(name).name.upper()
+    if not upper_name.endswith(".XML"):
+        return False
+    if any(marker in upper_name for marker in EXCLUDED_EDEFTER_MARKERS):
+        return False
+    if "-Y-" in upper_name:
+        return True
+    if not head_bytes:
+        return False
+    head_text = head_bytes.decode("utf-8", errors="ignore")
+    return any(sig in head_text for sig in EDEFTER_XML_SIGNATURES)
+
+
+def read_edefter_xml_bytes(data: bytes) -> list[JournalEntry]:
+    """Ham XML baytlarından GİB e-Defter Yevmiye kayıtlarını bellek içinde ayrıştırır."""
+    root = ET.fromstring(data)
     entries: list[JournalEntry] = []
 
     for header in root.iter():
@@ -81,6 +109,58 @@ def parse_edefter_xml(path: Path) -> list[JournalEntry]:
                 )
             )
     return entries
+
+
+def read_edefter_xml(path: Path) -> list[JournalEntry]:
+    """GİB e-Defter Yevmiye XML dosyasını `JournalEntry` listesi olarak okur."""
+    return read_edefter_xml_bytes(path.read_bytes())
+
+
+parse_edefter_xml = read_edefter_xml
+
+
+def _read_yevmiye_from_zipfile(zf: zipfile.ZipFile, *, depth: int = 0) -> list[JournalEntry]:
+    entries: list[JournalEntry] = []
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        lower_name = info.filename.lower()
+        if lower_name.endswith(".xml"):
+            entries.extend(_read_xml_member(zf, info))
+        elif depth == 0 and lower_name.endswith(".zip"):
+            entries.extend(_read_nested_zip_member(zf, info))
+    return entries
+
+
+def _read_xml_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> list[JournalEntry]:
+    try:
+        data = zf.read(info)
+    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, NotImplementedError):
+        return []
+    if not is_yevmiye_xml_member(info.filename, data[:8192]):
+        return []
+    try:
+        return read_edefter_xml_bytes(data)
+    except ET.ParseError:
+        return []
+
+
+def _read_nested_zip_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> list[JournalEntry]:
+    try:
+        nested_bytes = zf.read(info)
+        with zipfile.ZipFile(io.BytesIO(nested_bytes)) as nested_zf:
+            return _read_yevmiye_from_zipfile(nested_zf, depth=1)
+    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, NotImplementedError):
+        return []
+
+
+def read_edefter_zip(zip_path: Path) -> list[JournalEntry]:
+    """ZIP içindeki GİB e-Defter Yevmiye XML'lerini diske açmadan bellekten okur."""
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            return _read_yevmiye_from_zipfile(zf, depth=0)
+    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, NotImplementedError):
+        return []
 
 
 def _parse_xml_detail(detail: ET.Element, fallback_comment: str) -> dict[str, Any]:
@@ -213,11 +293,14 @@ def learn_from_journal_file(
     bank_prefix: str = "102",
     force: bool = False,
 ) -> dict[str, Any]:
-    """Tek bir e-Defter XML veya Luca Yevmiye XLSX dosyasından hafızaya öğrenim yapar."""
+    """e-Defter XML/ZIP veya Luca Yevmiye XLSX dosyasından hafızaya öğrenim yapar."""
     suffix = path.suffix.lower()
     if suffix == ".xml":
         kind = "edefter_xml"
-        parser = parse_edefter_xml
+        parser = read_edefter_xml
+    elif suffix == ".zip":
+        kind = "edefter_zip"
+        parser = read_edefter_zip
     elif suffix in (".xlsx", ".xlsm"):
         kind = "luca_yevmiye_xlsx"
         parser = parse_luca_yevmiye_xlsx

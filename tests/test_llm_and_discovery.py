@@ -11,7 +11,13 @@ import httpx
 from openpyxl import Workbook
 
 from bank2luca.auto_discover import detect_statement_profile, discover_workspace_files
-from bank2luca.llm_client import OllamaClient, build_chat_payload
+from bank2luca.llm_client import (
+    NO_MODEL_WARNING,
+    OllamaClient,
+    OllamaConfig,
+    build_chat_payload,
+    ensure_ollama_ready,
+)
 from bank2luca.models import AccountInfo, StatementRow
 
 
@@ -127,3 +133,143 @@ def test_auto_discover_classifies_files_and_profiles(tmp_path: Path) -> None:
     assert xml_file in discovered.journals_xml
     assert detect_statement_profile(std_csv) == "standard"
     assert detect_statement_profile(signed_csv) == "signed_amount"
+
+
+def test_ensure_ollama_ready_autostarts_when_down(monkeypatch) -> None:
+    import bank2luca.llm_client as llm_mod
+
+    attempts = 0
+    popen_calls: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectError("connection refused")
+        return httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]})
+
+    def fake_popen(cmd, **kwargs):
+        popen_calls.append(list(cmd))
+        return object()
+
+    monkeypatch.setattr(llm_mod.shutil, "which", lambda name: "/usr/bin/ollama")
+    monkeypatch.setattr(llm_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(llm_mod.time, "sleep", lambda _s: None)
+
+    transport = httpx.MockTransport(handler)
+    with httpx.Client(transport=transport) as http_client:
+        status = ensure_ollama_ready(
+            OllamaConfig(base_url="http://127.0.0.1:11434"),
+            auto_start=True,
+            wait_seconds=1.0,
+            http_client=http_client,
+        )
+
+    assert status.available is True
+    assert status.model == "qwen3:4b"
+    assert status.started_process is True
+    assert status.warning == ""
+    assert popen_calls == [["ollama", "serve"]]
+
+
+def test_ensure_ollama_ready_warns_when_no_models(monkeypatch) -> None:
+    import bank2luca.llm_client as llm_mod
+
+    popen_called = False
+
+    def fail_popen(*args, **kwargs):
+        nonlocal popen_called
+        popen_called = True
+        raise AssertionError("subprocess.Popen çağrılmamalıydı")
+
+    monkeypatch.setattr(llm_mod.subprocess, "Popen", fail_popen)
+    transport = httpx.MockTransport(lambda _req: httpx.Response(200, json={"models": []}))
+    with httpx.Client(transport=transport) as http_client:
+        status = ensure_ollama_ready(
+            OllamaConfig(base_url="http://127.0.0.1:11434"),
+            auto_start=True,
+            http_client=http_client,
+        )
+
+    assert status.available is False
+    assert status.model is None
+    assert status.started_process is False
+    assert status.warning == NO_MODEL_WARNING
+    assert "OLLAMA_MODELS" in status.warning
+    assert "ollama list" in status.warning
+    assert popen_called is False
+
+
+def test_ensure_ollama_ready_no_autostart_and_remote_url(monkeypatch) -> None:
+    import bank2luca.llm_client as llm_mod
+
+    popen_called = False
+
+    def fail_popen(*args, **kwargs):
+        nonlocal popen_called
+        popen_called = True
+        raise AssertionError("subprocess.Popen çağrılmamalıydı")
+
+    def fail_connect(_req: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(llm_mod.shutil, "which", lambda name: "/usr/bin/ollama")
+    monkeypatch.setattr(llm_mod.subprocess, "Popen", fail_popen)
+
+    transport = httpx.MockTransport(fail_connect)
+    with httpx.Client(transport=transport) as http_client:
+        status_disabled = ensure_ollama_ready(
+            OllamaConfig(base_url="http://127.0.0.1:11434"),
+            auto_start=False,
+            http_client=http_client,
+        )
+        status_remote = ensure_ollama_ready(
+            OllamaConfig(base_url="http://192.168.1.10:11434"),
+            auto_start=True,
+            http_client=http_client,
+        )
+
+    assert status_disabled.available is False
+    assert status_disabled.started_process is False
+    assert "ulaşılamadı" in status_disabled.warning
+    assert status_remote.available is False
+    assert status_remote.started_process is False
+    assert "ulaşılamadı" in status_remote.warning
+    assert popen_called is False
+
+
+def test_cli_no_auto_start_ollama_flag_parsed_and_honored(tmp_path: Path, monkeypatch) -> None:
+    import bank2luca.cli as cli_mod
+    import bank2luca.llm_client as llm_mod
+
+    parser = cli_mod.build_parser()
+    auto_args = parser.parse_args(["--no-auto-start-ollama"])
+    assert auto_args.no_auto_start_ollama is True
+    run_args = parser.parse_args(["run", "ekstre.csv", "--no-auto-start-ollama"])
+    assert run_args.no_auto_start_ollama is True
+
+    monkeypatch.chdir(tmp_path)
+    stmt = tmp_path / "banka.csv"
+    stmt.write_text(
+        "Tarih;Açıklama;Tutar\n12.12.2026;EFT BSMV Ücreti;-15,00\n",
+        encoding="utf-8-sig",
+    )
+
+    popen_called = False
+
+    def fail_popen(*args, **kwargs):
+        nonlocal popen_called
+        popen_called = True
+        raise AssertionError("subprocess.Popen çağrılmamalıydı")
+
+    monkeypatch.setattr(llm_mod.shutil, "which", lambda name: "/usr/bin/ollama")
+    monkeypatch.setattr(llm_mod.subprocess, "Popen", fail_popen)
+    monkeypatch.setattr(
+        llm_mod,
+        "_probe_ollama_tags",
+        lambda *_args, **_kwargs: (False, []),
+    )
+
+    exit_code = cli_mod.main(["--bank-account", "102.01.001", "--no-auto-start-ollama"])
+    assert exit_code == 0
+    assert popen_called is False
