@@ -353,7 +353,7 @@ aliases = ["albaraka turk katilim bankasi", "albaraka turk", "albaraka"]
 code = "0205"
 key = "kuveyt"
 name = "Kuveyt Türk Katılım Bankası A.Ş."
-aliases = ["kuveyt turk katilim bankasi", "kuveyt turk", "kuveyt"]
+aliases = ["kuveyt turk katilim bankasi", "kuveyt turk", "kuveytturk", "kuveyt"]
 
 [[banks]]
 code = "0206"

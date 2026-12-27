@@ -158,6 +158,9 @@ class ChartOfAccounts:
         self._open_leaf_accounts: tuple[AccountInfo, ...] = tuple(
             acc for acc in self._all_leaf_accounts if not is_closed_account(acc.name)
         )
+        self.closed_codes: frozenset[str] = frozenset(
+            acc.code for acc in self._accounts.values() if is_closed_account(acc.name)
+        )
 
     def __len__(self) -> int:
         return len(self._accounts)

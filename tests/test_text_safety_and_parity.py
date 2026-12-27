@@ -58,7 +58,8 @@ def test_remove_noise_strips_labeled_tax_branch_query_and_iban() -> None:
         "TR12 3456 7890 1234 5678 9012 34"
     )
     cleaned = remove_noise(raw)
-    assert "ORNEK TEKNOLOJI A.Ş." in cleaned
+    assert "ORNEK TEKNOLOJI" in cleaned
+    assert "A.Ş." not in cleaned
     for noise in (
         "V.D.",
         "V.N.",
@@ -96,8 +97,24 @@ def test_strip_edge_punct_preserves_abbreviation_dots_and_word_boundary_fx() -> 
     assert len(cut) <= 30
     assert cut.split()[-1] in sample.split()
 
-    # sanitize_description A.Ş. son noktasını kaybetmemeli
-    assert sanitize_description("ORNEK ANONİM ŞİRKETİ").endswith("A.Ş.")
+    # sanitize_description evrensel temizlikte hukuki eki temizler
+    assert sanitize_description("ORNEK ANONİM ŞİRKETİ") == "ORNEK"
+
+
+def test_universal_cleaner_preserves_fx_amounts_and_handles_all_bank_noise() -> None:
+    # 1) İşbank kur (49,8219000) ve tutar (125000,00) kesilmemeli
+    assert "49,8219000" in remove_noise("6126-0338173 DÖVİZ SATIŞ / 49,8219000")
+    assert "125000,00" in remove_noise("ÜCRET H2611389526242 125000,00 TRY ÜZ.")
+    assert "H2611389526242" not in remove_noise("ÜCRET H2611389526242 125000,00 TRY ÜZ.")
+    # 2) İşbank * ayırıcı
+    assert "*" not in remove_noise("INV2026-100*ORNEK AGRO*H2610283174918")
+    # 3) VakıfBank sorgu numaralı ve QNB boş VADE TARİHİ:
+    assert "sorgu numaralı" not in remove_noise("9875657 sorgu numaralı ORNEK")
+    assert "VADE TARİHİ" not in remove_noise("VADELİ TEMDİT | VADE TARİHİ: 13.04.2026 |")
+    # 4) Katılım PDF etiketleri ve maskeli yıldızlar
+    cleaned_pdf = remove_noise("Amr= ORNEK Gönd.Bank.Kodu= 15 Müşteri-EkNo:982575-2000 ***********")
+    for noise in ("Amr=", "Gönd.Bank.Kodu", "Müşteri-EkNo", "****"):
+        assert noise not in cleaned_pdf
 
 
 def test_normalize_matching_key_ignores_labeled_noise() -> None:

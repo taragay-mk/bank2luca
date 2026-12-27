@@ -37,7 +37,12 @@ def _is_matching_refund_pair(rev_row: StatementRow, orig_row: StatementRow) -> b
     return True
 
 
-def is_matching_reversal_pair(rev_row: StatementRow, orig_row: StatementRow) -> bool:
+def is_matching_reversal_pair(
+    rev_row: StatementRow,
+    orig_row: StatementRow,
+    *,
+    own_company_name: str = "",
+) -> bool:
     """İki satırın birbirini sıfırlayan ters işlem / masraf iptal / iade çifti olup olmadığını."""
     if orig_row.direction == rev_row.direction:
         return False
@@ -53,14 +58,22 @@ def is_matching_reversal_pair(rev_row: StatementRow, orig_row: StatementRow) -> 
         return True
     if rev_row.direction == "in" and is_bank_refund_description(rev_row.description):
         return _is_matching_refund_pair(rev_row, orig_row)
-    rev_base_key = normalize_matching_key(strip_reversal_prefix(rev_row.description))
-    orig_key = normalize_matching_key(orig_row.description)
+    rev_base_key = normalize_matching_key(
+        strip_reversal_prefix(rev_row.description),
+        own_company_name=own_company_name,
+    )
+    orig_key = normalize_matching_key(
+        orig_row.description,
+        own_company_name=own_company_name,
+    )
     return bool(rev_base_key and orig_key and rev_base_key == orig_key)
 
 
 def partition_reversal_pairs(
     rows: list[StatementRow],
     bank_account_code: str,
+    *,
+    own_company_name: str = "",
 ) -> tuple[list[StatementRow], list[tuple[StatementRow, MatchDecision]]]:
     """Aynı gün (±1 gün), aynı tutar, zıt yönlü ters işlem/masraf iptal/iade çiftlerini atlar."""
     rev_indices = [
@@ -85,7 +98,11 @@ def partition_reversal_pairs(
         for orig_idx, orig_row in enumerate(rows):
             if orig_idx == rev_idx or orig_idx in used_indices or orig_idx in rev_indices:
                 continue
-            if is_matching_reversal_pair(rev_row, orig_row):
+            if is_matching_reversal_pair(
+                rev_row,
+                orig_row,
+                own_company_name=own_company_name,
+            ):
                 paired_map[rev_idx] = orig_idx
                 paired_map[orig_idx] = rev_idx
                 used_indices.add(rev_idx)

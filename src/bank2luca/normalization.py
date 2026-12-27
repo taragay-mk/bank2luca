@@ -1,10 +1,11 @@
-"""Ortak Türkçe metin, şirket unvanı ve IBAN normalizasyon yardımcıları."""
+"""Ortak Türkçe metin, şirket unvanı, IBAN normalizasyonu ve evrensel açıklama temizliği."""
 
 from __future__ import annotations
 
 import re
 
 from bank2luca.tabular import fold_turkish
+from bank2luca.text_safety import tr_upper
 
 IBAN_RE = re.compile(r"\bTR\d{2}[\s\-]?(?:\d{4}[\s\-]?){5}\d{2}\b", re.IGNORECASE)
 IBAN_COMPACT_RE = re.compile(r"TR\d{2}[\s\-]?(?:\d{4}[\s\-]?){5}\d{2}", re.IGNORECASE)
@@ -88,22 +89,6 @@ COMPANY_STOP_WORDS = LEGAL_SUFFIX_STOP_WORDS | frozenset(
     }
 )
 
-TOXIC_PHRASES_RE = re.compile(
-    r"\bcari\s+hesab[ae]\s+mahsuben\b"
-    r"|\bcari\s+hesap\s+mahsuben\b"
-    r"|\bcari\s+hesab[ae]\s+istinaden\b"
-    r"|\bhesaba\s+mahsuben\b",
-    re.IGNORECASE,
-)
-COUNTERPART_NOISE_RE = re.compile(
-    r"\bt[üu]rkiye\s+cumhuriyeti\b"
-    r"|\bt\.\s*c\.?"
-    r"|\b[a-zA-Z]{2,5}20\d{2}\d{6,}(?:nolu)?\b"
-    r"|\bft\.?\s*bed\.?\s*[öo]demesi\b"
-    r"|\bfatura\s+bedeli\s+[öo]demesi\b"
-    r"|\bnolu\b",
-    re.IGNORECASE,
-)
 TURKISH_ABBR_EXPANSIONS: dict[str, str] = {
     "ins": "insaat",
     "nak": "nakliye",
@@ -122,6 +107,77 @@ TURKISH_ABBR_EXPANSIONS: dict[str, str] = {
     "san": "sanayi",
     "tic": "ticaret",
 }
+
+# Tek doğruluk kaynağı: en üst öncelikli evrensel gürültü temizleme kalıpları
+UNIVERSAL_DATE_RE = re.compile(
+    r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\b"
+    r"|\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b"
+    r"|\b\d{1,2}:\d{2}(?::\d{2})?\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_REF_NO_RE = re.compile(
+    r"(?:sorgu|referans|ref|fi[şs]|m[üu][şs]teri|dekont|i[şs]lem|s[öo]zle[şs]me\s+hesap|hesap)\s*"
+    r"(?:no['’]?lu|nolu|numaras[ıi]|numaral[ıi]|no)\s*[:=]?\s*[a-zA-Z0-9\-/]*"
+    r"|\b(?:g[öo]nd\.?\s*)?bank\.?\s*kodu\s*[:=]\s*\d+"
+    r"|\bm[üu][şs]teri-ekno\s*:?\s*[\d\-]*"
+    r"|\b(?:amir|amr|lehdar|lhd|a[çc][ıi]klama|aciklama)\s*[:=]"
+    r"|\b\d{4}-\d{5}\b"
+    r"|\bH\d{10,}\b"
+    r"|\*{3,}"
+    r"|\b(?:v\.?\s*d\.?|vergi\s+dairesi)\s*:?\s*[^.,;\-\r\n]+?"
+    r"(?=\s*(?:v\.?\s*n\.?|vkn|tckn|sorgu|ref|tr\d|[.,;\-]|$))"
+    r"|\b(?:v\.?\s*n\.?|vkn|tckn)\s*:?\s*\d{10,11}\b"
+    r"|\b\d{6,}\s*(?:sorgu|referans|ref)\s*(?:no['’]?lu|nolu|numaral[ıi])\b"
+    r"|\b(?:ad\s+soyad|son\s+[öo]deme\s+tarihi|son\s+tarihi|vade\s+tarihi)\s*:[^,|\r\n]*"
+    r"|\bfatura\s+tutar[ıi]\s*:\s*[\d.,]+\s*(?:TL|TRY|USD|EUR|GBP|CHF)?"
+    r"|\b[a-zA-Z]{2,5}20\d{2}\d{6,}(?:nolu)?\b"
+    r"|\bft\.?\s*bed\.?\s*[öo]demesi\b"
+    r"|\bfatura\s+bedeli\s+[öo]demesi\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_BRANCH_RE = re.compile(
+    r"(?:^|[\s,.\-/])(?:[şs]ube(?:\s+ad[ıi])?|[şs]b\.?)\s*:\s*[^.,;\-\r\n]+?"
+    r"(?=\s*(?:[.,;\-/]|v\.?\s*n\.?|v\.?\s*d\.?|sorgu|tr\d|nezdinde|$))"
+    r"|\b[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]+\s+(?:[şs]ubesi|subesi|[şs]b\.?)\b"
+    r"|\b(?:subesi|[şs]ubesi|sube|[şs]ube)\b",
+    re.IGNORECASE,
+)
+TOXIC_PHRASES_RE = re.compile(
+    r"\bcari\s+hesab[ae]\s+mahsuben\b"
+    r"|\bhesab[ae]\s+mahsuben\b"
+    r"|\bcari\s+hesab[ae]\s+istinaden\b"
+    r"|\bcari\s+hesap\s+mahsuben\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_FILLER_PHRASES_RE = re.compile(
+    r"\bcari\s+hesab[ae]\s+mahsuben\b"
+    r"|\bhesab[ae]\s+mahsuben\b"
+    r"|\bcari\s+hesab[ae]\s+istinaden\b"
+    r"|\bcari\s+hesap\s+mahsuben\b"
+    r"|\banl[ıi]k\s+[öo]deme\b"
+    r"|\bltd\.?\s*[şs]ti\.?\b"
+    r"|\ba\.?\s*[şs]\.?(?=\s|$|[.,;\-)/])"
+    r"|\bt[üu]rkiye(?:\s+cumhuriyeti)?\b"
+    r"|\bt\.\s*c\.?"
+    r"|\b(?:hesab[ıi]ndan|hesab[ıi]na|taraf[ıi]ndan|taraf[ıi]na|gelen|giden|yap[ıi]lan|"
+    r"yap[ıi]lm[ıi][şs]t[ıi]r|fast|eft|havale|transfer|[öo]demesi|[öo]deme|bedeli|bedel|"
+    r"limited|anonim|[şs]irketi|[şs]irket|sanayi|ticaret|ithalat|ihracat|"
+    r"san\.?|tic\.?|ith\.?|ihr\.?|ltd\.?|[şs]ti\.?|tarihli|nolu|no['’]?lu|"
+    r"iban|merkez|nezdindeki|nezdinde|ve)\b",
+    re.IGNORECASE,
+)
+# Kur (49,8219000) ve tutar (125000,00) parçalarına dokunmadan bağımsız 6+ haneli kodları siler
+UNIVERSAL_NUMBER_RE = re.compile(r"(?<![.,\d])\b\d{6,}\b(?![.,]\d)")
+INVOICE_NO_EXTRACT_RE = re.compile(
+    r"(?:fatura\s*no|ft\.?\s*no)\s*:?\s*([A-Z0-9][A-Z0-9\-/]{4,})"
+    r"|\b([A-Z]{2,5}20\d{2}\d{5,})(?:nolu)?\b"
+    r"|\b(20\d{2}\d{5,})(?=\s+(?:nakliye|fatura|ft)\b)",
+    re.IGNORECASE,
+)
+STAR_SEPARATOR_RE = re.compile(r"(?<!\*)\*(?!\*)")
+
+# text_safety.tr_upper ile tek kaynak üzerinden Türkçe büyük harf dönüşümü
+upper_turkish = tr_upper
 
 
 def _strip_own_company_phrase(text: str, own_company_name: str) -> str:
@@ -149,55 +205,6 @@ def _strip_own_company_phrase(text: str, own_company_name: str) -> str:
     return " ".join(kept)
 
 
-# En üst öncelikli evrensel temizlik kalıpları (tüm bankalarda ortak)
-UNIVERSAL_DATE_RE = re.compile(
-    r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\b"
-    r"|\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b"
-    r"|\b\d{1,2}:\d{2}(?::\d{2})?\b",
-    re.IGNORECASE,
-)
-UNIVERSAL_REF_NO_RE = re.compile(
-    r"(?:sorgu|referans|ref|fi[şs]|m[üu][şs]teri|dekont|i[şs]lem|s[öo]zle[şs]me\s+hesap|hesap)\s*"
-    r"(?:no['’]?lu|nolu|numaras[ıi]|no)\s*[:=]?\s*[a-zA-Z0-9\-/]*"
-    r"|\b\d{4}-\d{5}\b"
-    r"|\b(?:v\.?\s*d\.?|vergi\s+dairesi)\s*:?\s*[^.,;\-\r\n]+?(?=\s*(?:v\.?\s*n\.?|vkn|tckn|sorgu|ref|tr\d|[.,;\-]|$))"
-    r"|\b(?:v\.?\s*n\.?|vkn|tckn)\s*:?\s*\d{10,11}\b"
-    r"|\b\d{6,}\s*(?:sorgu|referans|ref)\s*(?:no['’]?lu|nolu)\b"
-    r"|\b(?:ad\s+soyad|son\s+[öo]deme\s+tarihi|son\s+tarihi)\s*:[^,\r\n]*"
-    r"|\bfatura\s+tutar[ıi]\s*:\s*[\d.,]+\s*(?:TL|TRY|USD|EUR|GBP|CHF)?",
-    re.IGNORECASE,
-)
-UNIVERSAL_BRANCH_RE = re.compile(
-    r"(?:^|[\s,.\-/])(?:[şs]ube(?:\s+ad[ıi])?|[şs]b\.?)\s*:\s*[^.,;\-\r\n]+?"
-    r"(?=\s*(?:[.,;\-/]|v\.?\s*n\.?|v\.?\s*d\.?|sorgu|tr\d|nezdinde|$))"
-    r"|\b[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]+\s+(?:[şs]ubesi|subesi|[şs]b\.?)\b"
-    r"|\b(?:subesi|[şs]ubesi|sube|[şs]ube)\b",
-    re.IGNORECASE,
-)
-UNIVERSAL_FILLER_PHRASES_RE = re.compile(
-    r"\bcari\s+hesab[ae]\s+mahsuben\b"
-    r"|\bhesab[ae]\s+mahsuben\b"
-    r"|\bcari\s+hesab[ae]\s+istinaden\b"
-    r"|\banl[ıi]k\s+[öo]deme\b"
-    r"|\bltd\.?\s*[şs]ti\.?\b"
-    r"|\ba\.?\s*[şs]\.?(?=\s|$|[.,;\-)/])"
-    r"|\bt[üu]rkiye(?:\s+cumhuriyeti)?\b"
-    r"|\b(?:hesab[ıi]ndan|hesab[ıi]na|taraf[ıi]ndan|taraf[ıi]na|gelen|giden|yap[ıi]lan|"
-    r"yap[ıi]lm[ıi][şs]t[ıi]r|fast|eft|havale|transfer|[öo]demesi|[öo]deme|bedeli|bedel|"
-    r"limited|anonim|[şs]irketi|[şs]irket|sanayi|ticaret|ithalat|ihracat|"
-    r"san\.?|tic\.?|ith\.?|ihr\.?|ltd\.?|[şs]ti\.?|tarihli|nolu|no['’]?lu|"
-    r"iban|merkez|nezdindeki|nezdinde|ve)\b",
-    re.IGNORECASE,
-)
-UNIVERSAL_NUMBER_RE = re.compile(r"\b\d{6,}\b")
-INVOICE_NO_EXTRACT_RE = re.compile(
-    r"(?:fatura\s*no|ft\.?\s*no)\s*:?\s*([A-Z0-9][A-Z0-9\-/]{4,})"
-    r"|\b([A-Z]{2,5}20\d{2}\d{5,})(?:nolu)?\b"
-    r"|\b(20\d{2}\d{5,})(?=\s+(?:nakliye|fatura|ft)\b)",
-    re.IGNORECASE,
-)
-
-
 def extract_invoice_ref(text: str) -> str:
     """Açıklamadan fatura numarasını (`Fatura No:...` / `ABC20260000123`) koruyarak çıkarır."""
     if not text:
@@ -214,11 +221,10 @@ def strip_counterpart_noise(text: str, *, own_company_name: str = "") -> str:
     cleaned = text or ""
     cleaned = IBAN_INLINE_RE.sub(" ", cleaned)
     cleaned = IBAN_RE.sub(" ", cleaned)
+    cleaned = STAR_SEPARATOR_RE.sub(" ", cleaned)
     cleaned = UNIVERSAL_DATE_RE.sub(" ", cleaned)
     cleaned = UNIVERSAL_REF_NO_RE.sub(" ", cleaned)
     cleaned = UNIVERSAL_BRANCH_RE.sub(" ", cleaned)
-    cleaned = TOXIC_PHRASES_RE.sub(" ", cleaned)
-    cleaned = COUNTERPART_NOISE_RE.sub(" ", cleaned)
     if own_company_name:
         cleaned = _strip_own_company_phrase(cleaned, own_company_name)
     cleaned = UNIVERSAL_NUMBER_RE.sub(" ", cleaned)
@@ -244,11 +250,6 @@ def expand_counterpart_tokens(text: str) -> list[str]:
             continue
         tokens.append(expanded)
     return tokens
-
-
-def upper_turkish(text: str) -> str:
-    """Türkçe `i -> İ`, `ı -> I` kurallarına uygun büyük harf dönüşümü."""
-    return text.replace("i", "İ").replace("ı", "I").upper()
 
 
 def normalize_iban(raw: str) -> str:

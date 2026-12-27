@@ -98,7 +98,8 @@ def test_sanitizer_preserves_fx_rate_and_strips_sql_chars() -> None:
     assert "'" not in cleaned
     assert ";" not in cleaned
     assert "%" not in cleaned
-    assert "A.Ş." in cleaned
+    assert "ACME TEKNOLOJİ" in cleaned
+    assert "A.Ş." not in cleaned
     assert "TR12" not in cleaned
 
 

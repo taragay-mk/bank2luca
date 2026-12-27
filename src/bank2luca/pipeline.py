@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from bank2luca.booked_ledger import BookedLedgerIndex
-from bank2luca.chart import ChartOfAccounts, is_closed_account
+from bank2luca.chart import ChartOfAccounts
 from bank2luca.llm_client import OllamaClient
 from bank2luca.llm_guards import validate_post_llm_decision
 from bank2luca.luca_writer import (
@@ -363,6 +363,7 @@ def _pick_chart_or_memory(
         query_text,
         direction=row.direction,
         excluded_codes=closed_codes,
+        own_company_name=own_company_name,
     )
     if chart_dec is not None and (chart_dec.confidence >= 0.85 or row.counterparty):
         return chart_dec
@@ -382,7 +383,7 @@ def _classify_row(
     own_company_name: str = "",
     opposite_102_code: str | None = None,
 ) -> MatchDecision:
-    closed_codes = {acc.code for acc in chart.all_accounts() if is_closed_account(acc.name)}
+    closed_codes = chart.closed_codes
     self_virman = match_self_company_virman(
         row,
         chart,
@@ -848,7 +849,11 @@ def run_statement_pipeline(
     rows, tcmb_map = _enrich_rows_with_tcmb(rows, tcmb_client)
     if tcmb_client is not None and tcmb_client.warning:
         warnings.append(tcmb_client.warning)
-    pending_rows, reversal_decisions = partition_reversal_pairs(rows, clean_bank_code)
+    pending_rows, reversal_decisions = partition_reversal_pairs(
+        rows,
+        clean_bank_code,
+        own_company_name=own_company_name,
+    )
     pending_rows, booked_decisions = _partition_booked_rows(
         pending_rows,
         clean_bank_code,
