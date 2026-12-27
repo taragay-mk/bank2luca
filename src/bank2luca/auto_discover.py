@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bank2luca.tabular import normalize_header, read_tabular_rows
+from bank2luca.tabular import detect_csv_delimiter, normalize_header, read_tabular_rows
 
 IGNORED_DIRS = frozenset(
     {
@@ -26,6 +26,18 @@ IGNORED_DIRS = frozenset(
 SUPPORTED_EXTENSIONS = frozenset({".csv", ".xlsx", ".xlsm", ".xml"})
 OUTPUT_MARKERS = ("luca_fis", "inceleme_raporu", "review_report", "bank2luca_")
 
+STATEMENT_DATE_TOKENS = ("tarih", "date", "valor", "hareket tarih", "islem tarihi")
+STATEMENT_DESC_TOKENS = ("aciklama", "ac klama", "detay", "description", "fis aciklama", "etiket")
+STATEMENT_AMOUNT_TOKENS = (
+    "tutar",
+    "islem tutari",
+    "miktar",
+    "amount",
+    "giren",
+    "cikan",
+    "hareket tutari",
+)
+
 
 @dataclass
 class DiscoveredFiles:
@@ -45,23 +57,27 @@ def _should_skip_file(path: Path) -> bool:
     return any(marker in low_name for marker in OUTPUT_MARKERS)
 
 
-def _classify_tabular_file(path: Path) -> str:
+def _header_blob(path: Path, max_rows: int = 25) -> str:
     try:
         rows = read_tabular_rows(path)
     except Exception:
-        return "unknown"
-    header_blob = " ".join(
-        normalize_header(cell) for row in rows[:20] for cell in row if cell is not None
+        return ""
+    return " ".join(
+        normalize_header(cell) for row in rows[:max_rows] for cell in row if cell is not None
     )
+
+
+def _classify_tabular_file(path: Path) -> str:
+    header_blob = _header_blob(path)
     if not header_blob:
         return "unknown"
 
-    has_date = any(tok in header_blob for tok in ("tarih", "date", "valor"))
-    has_desc = any(tok in header_blob for tok in ("aciklama", "detay", "description"))
+    has_date = any(tok in header_blob for tok in STATEMENT_DATE_TOKENS)
+    has_desc = any(tok in header_blob for tok in STATEMENT_DESC_TOKENS)
     has_code = "hesap kodu" in header_blob
     has_entry_no = any(tok in header_blob for tok in ("fis no", "yevmiye no", "madde no"))
     has_debit_credit = "borc" in header_blob and "alacak" in header_blob
-    has_amount = any(tok in header_blob for tok in ("tutar", "miktar", "amount", "giren", "cikan"))
+    has_amount = any(tok in header_blob for tok in STATEMENT_AMOUNT_TOKENS)
 
     if has_code and (has_entry_no or ("yevmiye" in path.stem.lower() and has_debit_credit)):
         return "journal_xlsx"
@@ -130,15 +146,50 @@ def _iter_candidate_files(root: Path, recursive: bool) -> list[Path]:
     return files
 
 
-def detect_statement_profile(path: Path) -> str:
-    """Ekstre başlıklarına göre `standard` veya `signed_amount` profilini tahmin eder."""
+def _detect_csv_bank_profile(path: Path, header_blob: str) -> str | None:
+    if "tarih" not in header_blob or "tutar" not in header_blob or "bakiye" not in header_blob:
+        return None
+    if "ac klama" in header_blob:
+        return "akpos_csv"
     try:
-        rows = read_tabular_rows(path)
-    except Exception:
-        return "standard"
-    header_blob = " ".join(
-        normalize_header(cell) for row in rows[:20] for cell in row if cell is not None
+        sample = path.read_bytes()[:4096].decode("utf-8-sig", errors="replace")
+    except OSError:
+        return "akbank_csv"
+    delim = detect_csv_delimiter(sample, preferred=";")
+    if delim == ",":
+        return "akpos_csv"
+    return "akbank_csv"
+
+
+def _detect_xlsx_bank_profile(header_blob: str) -> str | None:
+    signatures: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("vakifbank_xlsx", ("hareket tarih", "b a", "islem no", "tckn")),
+        ("qnb_xlsx", ("islem tarihi", "valor tarihi", "fis aciklama", "b a")),
+        ("isbank_xlsx", ("tarih saat", "ek hesap bakiyesi", "islem tutari")),
+        ("garanti_xlsx", ("etiket", "dekont no", "tutar", "bakiye")),
     )
+    for profile_name, markers in signatures:
+        if all(marker in header_blob for marker in markers):
+            return profile_name
+    return None
+
+
+def detect_statement_profile(path: Path) -> str:
+    """Ekstre başlık imzalarına göre banka profilini veya genel profili algılar."""
+    header_blob = _header_blob(path)
+    if not header_blob:
+        return "standard"
+
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        csv_profile = _detect_csv_bank_profile(path, header_blob)
+        if csv_profile is not None:
+            return csv_profile
+    elif suffix in (".xlsx", ".xlsm"):
+        xlsx_profile = _detect_xlsx_bank_profile(header_blob)
+        if xlsx_profile is not None:
+            return xlsx_profile
+
     has_split = (
         ("borc" in header_blob and "alacak" in header_blob)
         or ("giren" in header_blob and "cikan" in header_blob)
@@ -146,6 +197,6 @@ def detect_statement_profile(path: Path) -> str:
     )
     if has_split:
         return "standard"
-    if any(tok in header_blob for tok in ("tutar", "islem tutari", "amount", "hareket tutari")):
+    if any(tok in header_blob for tok in STATEMENT_AMOUNT_TOKENS):
         return "signed_amount"
     return "standard"

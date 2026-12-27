@@ -53,6 +53,25 @@ def _cell_at(row: Sequence[Any], idx: int | None) -> Any:
     return row[idx]
 
 
+def _direction_from_ba_flag(raw_flag: Any) -> str | None:
+    """Banka ekstresi B/A sütununu muhasebe yönüne çevirir.
+
+    Banka ekstresinde:
+    - 'A' (Alacak = hesaba para girişi) -> 'in' (102 Borç)
+    - 'B' (Borç = hesaptan para çıkışı) -> 'out' (102 Alacak)
+    """
+    if raw_flag is None:
+        return None
+    token = str(raw_flag).strip().upper()
+    if not token:
+        return None
+    if token in ("A", "ALACAK", "C", "CREDIT", "GIRIS", "GİRİŞ", "+"):
+        return "in"
+    if token in ("B", "BORC", "BORÇ", "D", "DEBIT", "CIKIS", "ÇIKIŞ", "-"):
+        return "out"
+    return None
+
+
 def _resolve_amount_and_direction(
     row: Sequence[Any],
     mapping: dict[str, int],
@@ -62,6 +81,9 @@ def _resolve_amount_and_direction(
         amount = parse_turkish_decimal(_cell_at(row, mapping.get("amount")))
         if amount is None or amount == Decimal("0"):
             return None
+        ba_direction = _direction_from_ba_flag(_cell_at(row, mapping.get("direction")))
+        if ba_direction is not None:
+            return abs(amount), ba_direction
         is_positive = amount > 0
         is_inflow = is_positive if profile.positive_is_inflow else not is_positive
         return abs(amount), ("in" if is_inflow else "out")

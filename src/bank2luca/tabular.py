@@ -42,6 +42,7 @@ DEFAULT_DATE_FORMATS = (
 CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 MULTI_SPACE_RE = re.compile(r"\s+")
 CURRENCY_SUFFIX_RE = re.compile(r"\b(TL|TRY|EUR|USD|GBP|CHF)\b|₺|€|\$|£", re.IGNORECASE)
+LEADING_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})")
 
 
 def normalize_header(value: Any) -> str:
@@ -84,6 +85,9 @@ def parse_date(
     if not raw:
         return None
     date_part = raw.split(" ", 1)[0].split("T", 1)[0]
+    match = LEADING_DATE_RE.match(date_part)
+    if match:
+        date_part = match.group(1)
     for fmt in formats:
         try:
             return datetime.strptime(date_part, fmt).date()

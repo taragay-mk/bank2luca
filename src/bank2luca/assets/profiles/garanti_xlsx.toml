@@ -1,0 +1,20 @@
+# Garanti BBVA XLSX hesap hareketleri profili (işaretli Tutar).
+name = "garanti_xlsx"
+description = "Garanti BBVA XLSX ekstresi (tarih: DD/MM/YYYY, işaretli Tutar, Dekont No)."
+mode = "signed_amount"
+encoding = "utf-8-sig"
+delimiter = ";"
+skip_rows = 0
+date_formats = ["%d/%m/%Y", "%d.%m.%Y", "%Y-%m-%d"]
+default_currency = "TRY"
+bank_account_code = ""
+positive_is_inflow = true
+
+[columns]
+date = ["tarih", "islem tarihi"]
+description = ["aciklama", "etiket"]
+reference = ["dekont no", "evrak no", "referans"]
+amount = ["tutar", "islem tutari"]
+balance = ["bakiye"]
+currency = ["para birimi", "doviz"]
+counterparty = ["karsi taraf", "unvan"]
