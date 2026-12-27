@@ -467,7 +467,7 @@ def test_j_digital_pdf_included_in_pass1_cross_statement_index(
         "102.01.001",
     )
     ws = WorkspacePaths.from_root(tmp_path)
-    cross_idx = cli_mod._build_auto_cross_index(
+    cross_idx, _parsed_cache = cli_mod._build_auto_cross_index(
         [pdf_path, csv_path],
         ws,
         chart,

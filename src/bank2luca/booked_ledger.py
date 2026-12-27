@@ -21,7 +21,13 @@ from bank2luca.journal_learner import (
     read_edefter_zip,
 )
 from bank2luca.luca_writer import quantize_money
-from bank2luca.models import JournalEntry, StatementRow
+from bank2luca.models import (
+    FX_TL_TOLERANCE,
+    VIRMAN_DAY_TOLERANCE,
+    JournalEntry,
+    StatementRow,
+    resolve_row_tl_amount,
+)
 from bank2luca.tabular import (
     clean_reference,
     find_header_row,
@@ -50,8 +56,6 @@ MUAVIN_ALIASES: MappingProxyType[str, tuple[str, ...]] = MappingProxyType(
     }
 )
 ACCOUNT_102_RE = re.compile(r"\b(102(?:[.\-/][A-Za-z0-9çğıöşüÇĞİÖŞÜ_]+)+)\b")
-FX_TL_TOLERANCE = Decimal("0.05")
-TWO_DP = Decimal("0.01")
 
 
 @dataclass(frozen=True)
@@ -154,7 +158,7 @@ class BookedLedgerIndex:
                     return bucket.pop(idx)
             return None
 
-        tl_val = _resolve_fx_tl_value(row)
+        tl_val = resolve_row_tl_amount(row)
         if tl_val is None or tl_val <= Decimal("0.00"):
             return None
         best_idx: int | None = None
@@ -181,15 +185,13 @@ class BookedLedgerIndex:
         bank_account_code: str,
         row: StatementRow,
         *,
-        day_tolerance: int = 3,
+        day_tolerance: int = VIRMAN_DAY_TOLERANCE,
         amount_tolerance: Decimal = FX_TL_TOLERANCE,
     ) -> str | None:
         """Aynı tarih (±1 iş günü), aynı TL tutar, zıt yönlü başka bir `102.*` hesabı döndürür."""
         clean_bank = bank_account_code.strip()
         opposite_dir = "out" if row.direction == "in" else "in"
-        target_tl = _resolve_fx_tl_value(row) if (row.currency or "TRY").upper() != "TRY" else None
-        if (row.currency or "TRY").upper() == "TRY":
-            target_tl = quantize_money(row.abs_amount)
+        target_tl = resolve_row_tl_amount(row)
         if target_tl is None or target_tl <= Decimal("0.00"):
             return None
         matches: set[str] = set()
@@ -255,14 +257,6 @@ class BookedLedgerIndex:
                 if key not in covered_months:
                     index.add_entry(entry)
         return index
-
-
-def _resolve_fx_tl_value(row: StatementRow) -> Decimal | None:
-    if row.tl_amount is not None and row.tl_amount > 0:
-        return quantize_money(row.tl_amount)
-    if row.exchange_rate is not None and row.exchange_rate > 0:
-        return quantize_money(row.abs_amount * row.exchange_rate)
-    return None
 
 
 def _cell_at(row: Sequence[Any], idx: int | None) -> Any:

@@ -2,25 +2,23 @@
 
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from bank2luca.bank_registry import find_bank_keys_in_text, strip_intermediary_bank_names
-from bank2luca.booked_ledger import BookedEntry, BookedLedgerIndex, load_prior_luca_outputs
+from bank2luca.booked_ledger import BookedLedgerIndex
 from bank2luca.chart import ChartOfAccounts, is_closed_account
 from bank2luca.llm_client import OllamaClient
+from bank2luca.llm_guards import validate_post_llm_decision
 from bank2luca.luca_writer import (
     MAX_ROWS_PER_SHEET,
     build_voucher_lines,
     chunk_voucher_lines,
     is_fx_exchange_row,
-    quantize_money,
     validate_voucher_balance,
     write_luca_workbook,
     write_review_report,
@@ -32,21 +30,14 @@ from bank2luca.models import (
     PipelineResult,
     ProfileConfig,
     StatementRow,
+    resolve_row_tl_amount,
 )
-from bank2luca.normalization import extract_core_company_tokens, extract_distinctive_tokens
 from bank2luca.pdf_reader import read_pdf_statement
+from bank2luca.reversal_pairs import partition_reversal_pairs
 from bank2luca.rules_engine import (
     RulesEngine,
     extract_akpos_ks_amount,
     is_akpos_row,
-    is_bank_fee_description,
-    is_bank_refund_description,
-    is_fee_reversal_description,
-    is_forbidden_personnel_770,
-    is_fx_deal_description,
-    is_loan_installment_or_penalty_description,
-    is_masked_card_payment_description,
-    is_self_company_virman_text,
     match_generic_accounting_rule,
     match_self_company_virman,
     resolve_akpos_accounts,
@@ -56,221 +47,42 @@ from bank2luca.sanitizer import (
     extract_exchange_rate,
     extract_fx_exchange_details,
     extract_own_company_name,
-    normalize_matching_key,
 )
 from bank2luca.tabular import (
     clean_reference,
     find_header_row,
-    fold_turkish,
     map_header_indices,
     parse_date,
     parse_turkish_decimal,
     read_tabular_rows,
 )
 from bank2luca.tcmb import TcmbRateClient, TcmbRateResult
+from bank2luca.virman_index import (
+    CrossStatementEntry,
+    CrossStatementIndex,
+    IntraCompanyTransferRegistry,
+    build_cross_statement_index,
+)
 from bank2luca.workspace import WorkspacePaths
 
-VIRMAN_AMOUNT_TOLERANCE = Decimal("0.05")
-VIRMAN_DAY_TOLERANCE = 3  # ±1 iş günü (hafta sonu dahil)
-REVERSAL_PREFIX_RE = re.compile(
-    r"^\s*(?:ters\s+i[şs]lem|iptal(?:\s+i[şs]lemi)?)\s*[-:]?\s*",
-    re.IGNORECASE,
-)
+# Mevcut test/çağrıcı uyumluluğu için yeniden dışa aktarımlar
+_validate_post_llm_decision = validate_post_llm_decision
+_partition_reversal_pairs = partition_reversal_pairs
+
+__all__ = [
+    "CrossStatementEntry",
+    "CrossStatementIndex",
+    "IntraCompanyTransferRegistry",
+    "apply_bank_currency_fallback",
+    "build_cross_statement_index",
+    "compute_layer_counts",
+    "load_or_refresh_chart",
+    "parse_statement_file",
+    "run_statement_pipeline",
+]
+
 QUALITY_ALARM_RATE = 0.03
 QUALITY_ALARM_MIN_COUNT = 2
-
-
-def _strip_reversal_prefix(text: str) -> str:
-    return REVERSAL_PREFIX_RE.sub("", text or "").strip()
-
-
-@dataclass(frozen=True)
-class CrossStatementEntry:
-    """1. tur çapraz ekstre / önceki çıktı / defter virman indeks kaydı."""
-
-    bank_code: str
-    txn_date: date
-    direction: Literal["in", "out"]
-    amount: Decimal
-    currency: str
-    source_file: str
-    reference: str = ""
-    booked: bool = False
-
-
-class CrossStatementIndex:
-    """Tüm ekstreler, `booked_ledger` ve önceki `*_luca*.xlsx` için 2-turlu virman indeksi."""
-
-    def __init__(self) -> None:
-        self._entries: list[CrossStatementEntry] = []
-
-    def __len__(self) -> int:
-        return len(self._entries)
-
-    def add_statement_rows(
-        self,
-        bank_code: str,
-        rows: Sequence[StatementRow],
-        *,
-        source_file: str = "",
-    ) -> int:
-        """1. turda tek bir ekstrenin normalize satırlarını indekse ekler."""
-        clean_bank = bank_code.strip()
-        if not clean_bank.startswith("102"):
-            return 0
-        added = 0
-        for row in rows:
-            amt = quantize_money(row.abs_amount)
-            if amt <= Decimal("0.00"):
-                continue
-            self._entries.append(
-                CrossStatementEntry(
-                    bank_code=clean_bank,
-                    txn_date=row.txn_date,
-                    direction=row.direction,
-                    amount=amt,
-                    currency=(row.currency or "TRY").upper(),
-                    source_file=source_file or row.source_file,
-                    reference=row.reference.strip(),
-                    booked=False,
-                )
-            )
-            added += 1
-        return added
-
-    def add_booked_entries(self, entries: Sequence[BookedEntry]) -> int:
-        """Defter veya önceki `*_luca*.xlsx` `102.*` kayıtlarını indekse ekler."""
-        added = 0
-        for item in entries:
-            if not item.account_code.startswith("102") or item.amount_tl <= Decimal("0.00"):
-                continue
-            self._entries.append(
-                CrossStatementEntry(
-                    bank_code=item.account_code.strip(),
-                    txn_date=item.entry_date,
-                    direction=item.direction,
-                    amount=quantize_money(item.amount_tl),
-                    currency="TRY",
-                    source_file=item.source_file,
-                    reference=item.entry_no.strip(),
-                    booked=True,
-                )
-            )
-            added += 1
-        return added
-
-    def find_counter_leg(
-        self,
-        bank_code: str,
-        row: StatementRow,
-    ) -> CrossStatementEntry | None:
-        """Farklı `102.*` hesabında zıt yönlü, aynı tutarlı (±1 iş günü) karşı bacağı bulur."""
-        clean_bank = bank_code.strip()
-        opposite_dir = "out" if row.direction == "in" else "in"
-        row_curr = (row.currency or "TRY").upper()
-        row_amt = quantize_money(row.abs_amount)
-        row_tl = (
-            quantize_money(row.tl_amount)
-            if row.tl_amount is not None and row.tl_amount > 0
-            else (
-                quantize_money(row.abs_amount * row.exchange_rate)
-                if row_curr != "TRY" and row.exchange_rate is not None and row.exchange_rate > 0
-                else (row_amt if row_curr == "TRY" else None)
-            )
-        )
-        matches: list[CrossStatementEntry] = []
-        for entry in self._entries:
-            if entry.bank_code == clean_bank or entry.direction != opposite_dir:
-                continue
-            if abs((row.txn_date - entry.txn_date).days) > VIRMAN_DAY_TOLERANCE:
-                continue
-            target_amt = row_amt if entry.currency == row_curr else row_tl
-            if target_amt is None:
-                continue
-            if entry.currency != row_curr and entry.currency != "TRY":
-                continue
-            if abs(entry.amount - target_amt) <= VIRMAN_AMOUNT_TOLERANCE:
-                matches.append(entry)
-        if not matches:
-            return None
-        row_ref = row.reference.strip()
-        if row_ref:
-            ref_hits = [m for m in matches if m.reference and m.reference == row_ref]
-            if len(ref_hits) == 1:
-                return ref_hits[0]
-            if ref_hits:
-                matches = ref_hits
-        same_day = [m for m in matches if m.txn_date == row.txn_date]
-        if len(same_day) == 1:
-            return same_day[0]
-        return matches[0] if len(matches) == 1 else None
-
-
-def build_cross_statement_index(
-    statement_batches: Sequence[tuple[str, Sequence[StatementRow], str]],
-    *,
-    booked_ledger: BookedLedgerIndex | None = None,
-    prior_output_dir: Path | None = None,
-) -> CrossStatementIndex:
-    """1. turda ekstreleri, defteri ve önceki `*_luca*.xlsx` çıktılarını indeksler."""
-    index = CrossStatementIndex()
-    for bank_code, rows, source_file in statement_batches:
-        index.add_statement_rows(bank_code, rows, source_file=source_file)
-    if booked_ledger is not None:
-        index.add_booked_entries(booked_ledger.iter_entries())
-    if prior_output_dir is not None:
-        index.add_booked_entries(load_prior_luca_outputs(prior_output_dir))
-    return index
-
-
-class IntraCompanyTransferRegistry:
-    """Çoklu ekstre çalışmasında `102 ↔ 102` mükerrer virman/döviz takibi yapar."""
-
-    def __init__(self) -> None:
-        self._records: list[tuple[date, str, str, Decimal, str, str]] = []
-
-    def find_opposite_102(
-        self,
-        *,
-        txn_date: date,
-        bank_code: str,
-        tl_amount: Decimal,
-    ) -> str | None:
-        """Diğer ekstrelerde aynı tarih (±1 iş günü) ve tutarda kayıtlı karşı `102.*` bulur."""
-        amount_q = quantize_money(abs(tl_amount))
-        matches: set[str] = set()
-        for rec_date, rec_a, rec_b, rec_amt, _rec_file, rec_bank in self._records:
-            if rec_bank == bank_code or bank_code not in (rec_a, rec_b):
-                continue
-            if abs((txn_date - rec_date).days) > VIRMAN_DAY_TOLERANCE:
-                continue
-            if abs(amount_q - rec_amt) <= VIRMAN_AMOUNT_TOLERANCE:
-                matches.add(rec_bank)
-        return next(iter(matches)) if len(matches) == 1 else None
-
-    def check_and_register(
-        self,
-        *,
-        txn_date: date,
-        bank_code: str,
-        counter_code: str,
-        tl_amount: Decimal,
-        source_file: str,
-    ) -> tuple[str, str] | None:
-        """Eşleşen ters bacak daha önce kaydedildiyse `(orig_file, orig_bank)` döndürür."""
-        if not bank_code.startswith("102") or not counter_code.startswith("102"):
-            return None
-        pair = (min(bank_code, counter_code), max(bank_code, counter_code))
-        amount_q = quantize_money(abs(tl_amount))
-        for rec_date, rec_a, rec_b, rec_amt, rec_file, rec_bank in self._records:
-            if (rec_a, rec_b) != pair or rec_bank == bank_code:
-                continue
-            if abs((txn_date - rec_date).days) > VIRMAN_DAY_TOLERANCE:
-                continue
-            if abs(amount_q - rec_amt) <= VIRMAN_AMOUNT_TOLERANCE:
-                return rec_file, rec_bank
-        self._records.append((txn_date, pair[0], pair[1], amount_q, source_file, bank_code))
-        return None
 
 
 def load_or_refresh_chart(
@@ -315,12 +127,7 @@ def _cell_at(row: Sequence[Any], idx: int | None) -> Any:
 
 
 def _direction_from_ba_flag(raw_flag: Any) -> str | None:
-    """Banka ekstresi B/A sütununu muhasebe yönüne çevirir.
-
-    Banka ekstresinde:
-    - 'A' (Alacak = hesaba para girişi) -> 'in' (102 Borç)
-    - 'B' (Borç = hesaptan para çıkışı) -> 'out' (102 Alacak)
-    """
+    """Banka ekstresi B/A sütununu muhasebe yönüne çevirir (`A` -> `in`, `B` -> `out`)."""
     if raw_flag is None:
         return None
     token = str(raw_flag).strip().upper()
@@ -334,85 +141,81 @@ def _direction_from_ba_flag(raw_flag: Any) -> str | None:
 
 
 def _resolve_amount_and_direction(
-    row: Sequence[Any],
+    raw_row: Sequence[Any],
     mapping: dict[str, int],
     profile: ProfileConfig,
 ) -> tuple[Decimal, str] | None:
-    if profile.mode == "signed_amount":
-        amount = parse_turkish_decimal(_cell_at(row, mapping.get("amount")))
-        if amount is None or amount == Decimal("0"):
-            return None
-        ba_direction = _direction_from_ba_flag(_cell_at(row, mapping.get("direction")))
-        if ba_direction is not None:
-            return abs(amount), ba_direction
-        is_positive = amount > 0
-        is_inflow = is_positive if profile.positive_is_inflow else not is_positive
-        return abs(amount), ("in" if is_inflow else "out")
+    if profile.mode == "split_columns":
+        debit = parse_turkish_decimal(_cell_at(raw_row, mapping.get("debit")), Decimal("0.00"))
+        credit = parse_turkish_decimal(_cell_at(raw_row, mapping.get("credit")), Decimal("0.00"))
+        assert debit is not None and credit is not None
+        if debit > 0 and credit == 0:
+            direction = "in" if profile.debit_is_inflow else "out"
+            return debit, direction
+        if credit > 0 and debit == 0:
+            direction = "out" if profile.debit_is_inflow else "in"
+            return credit, direction
+        return None
 
-    debit = parse_turkish_decimal(_cell_at(row, mapping.get("debit")), Decimal("0")) or Decimal("0")
-    credit = parse_turkish_decimal(_cell_at(row, mapping.get("credit")), Decimal("0")) or Decimal(
-        "0"
-    )
-    if debit == 0 and credit == 0:
+    amount = parse_turkish_decimal(_cell_at(raw_row, mapping.get("amount")))
+    if amount is None or amount == 0:
         return None
-    if debit != 0 and credit == 0:
-        return abs(debit), ("in" if profile.debit_is_inflow else "out")
-    if credit != 0 and debit == 0:
-        return abs(credit), ("out" if profile.debit_is_inflow else "in")
-    net = debit - credit
-    if net == 0:
-        return None
-    is_inflow = (net > 0) if profile.debit_is_inflow else (net < 0)
-    return abs(net), ("in" if is_inflow else "out")
+    ba_direction = _direction_from_ba_flag(_cell_at(raw_row, mapping.get("direction")))
+    if ba_direction is not None:
+        return abs(amount), ba_direction
+    if amount > 0:
+        return abs(amount), ("in" if profile.positive_is_inflow else "out")
+    return abs(amount), ("out" if profile.positive_is_inflow else "in")
 
 
 def parse_statement_file(path: Path, profile: ProfileConfig) -> list[StatementRow]:
-    """CSV, XLSX veya dijital PDF ekstresini `StatementRow` listesine çevirir."""
+    """Banka ekstresini profile göre normalize `StatementRow` listesine dönüştürür."""
     if path.suffix.lower() == ".pdf":
         return read_pdf_statement(path).rows
     raw_rows = read_tabular_rows(path, encoding=profile.encoding, delimiter=profile.delimiter)
     if profile.skip_rows > 0:
         raw_rows = raw_rows[profile.skip_rows :]
+    if not raw_rows:
+        return []
 
-    alias_groups = [
-        profile.columns.get("date", ("tarih", "date")),
-        profile.columns.get("description", ("aciklama", "description")),
-    ]
-    if profile.mode == "signed_amount":
-        alias_groups.append(profile.columns.get("amount", ("tutar", "amount")))
+    required_groups: list[tuple[str, ...]] = [profile.columns.get("date", ("tarih",))]
+    if profile.mode == "split_columns":
+        required_groups.append(profile.columns.get("debit", ("borc",)))
+        required_groups.append(profile.columns.get("credit", ("alacak",)))
     else:
-        alias_groups.append(profile.columns.get("debit", ("borc", "debit")))
-        alias_groups.append(profile.columns.get("credit", ("alacak", "credit")))
+        required_groups.append(profile.columns.get("amount", ("tutar",)))
 
-    header_info = find_header_row(raw_rows, alias_groups, min_matches=2)
+    header_info = find_header_row(raw_rows, required_groups, min_matches=2)
     if header_info is None:
-        raise ValueError(f"Ekstre başlık satırı algılanamadı: {path.name} (profil: {profile.name})")
+        return []
     header_idx, headers = header_info
     mapping = map_header_indices(headers, profile.columns)
-    own_company = extract_own_company_name(raw_rows[:header_idx])
+    if "date" not in mapping:
+        return []
 
+    own_company = extract_own_company_name(raw_rows[:header_idx])
     parsed_rows: list[StatementRow] = []
     for row_num, raw_row in enumerate(raw_rows[header_idx + 1 :], start=1):
-        item = _build_statement_row(
-            raw_row,
-            row_num,
-            mapping,
-            profile,
-            path.name,
+        parsed = _build_statement_row(
+            raw_row=raw_row,
+            mapping=mapping,
+            profile=profile,
+            row_num=row_num,
+            source_name=path.name,
             own_company=own_company,
         )
-        if item is not None:
-            parsed_rows.append(item)
+        if parsed is not None:
+            parsed_rows.append(parsed)
     return parsed_rows
 
 
 def _build_statement_row(
     raw_row: Sequence[Any],
-    row_num: int,
     mapping: dict[str, int],
     profile: ProfileConfig,
+    row_num: int,
     source_name: str,
-    own_company: str = "",
+    own_company: str,
 ) -> StatementRow | None:
     txn_date = parse_date(_cell_at(raw_row, mapping.get("date")), formats=profile.date_formats)
     if txn_date is None:
@@ -500,7 +303,6 @@ def _apply_fx_decision_rules(
                 acc_name = sibling.name
                 reason = _append_note(reason, f"Dövizli cari alt hesaba yönlendirildi ({curr})")
             elif is_cari:
-                # 5e: Dövizli ekstrede TRY cariye otomatik aktarım yapma.
                 code = UNMATCHED_FALLBACK_CODE
                 acc_name = ""
                 review_required = True
@@ -535,174 +337,6 @@ def _apply_fx_decision_rules(
     )
 
 
-def _violates_bank_cross_check(
-    row: StatementRow,
-    account_name: str,
-    chart: ChartOfAccounts,
-    bank_account_code: str,
-) -> bool:
-    if not bank_account_code and not row.source_file:
-        return False
-    stmt_banks = find_bank_keys_in_text(f"{bank_account_code} {chart.name_of(bank_account_code)}")
-    if not stmt_banks and row.source_file:
-        stmt_banks = find_bank_keys_in_text(row.source_file)
-    cand_banks = find_bank_keys_in_text(account_name)
-    return bool(stmt_banks and cand_banks and not (stmt_banks & cand_banks))
-
-
-CARI_STRICT_PREFIXES = ("120", "320", "196", "331", "431", "336", "159")
-GENERIC_SECTOR_WORDS = frozenset(
-    {
-        "lojistik",
-        "metalurji",
-        "nak",
-        "nakliyat",
-        "nakliye",
-        "insaat",
-        "otomotiv",
-        "enerji",
-        "gida",
-        "tekstil",
-        "muhendislik",
-        "grup",
-        "holding",
-    }
-)
-
-
-def _violates_cari_name_match(
-    row: StatementRow,
-    code: str,
-    account_name: str,
-    own_company_name: str,
-) -> bool:
-    if not code.startswith(CARI_STRICT_PREFIXES):
-        return False
-    acc_tokens = extract_distinctive_tokens(strip_intermediary_bank_names(account_name))
-    if not acc_tokens:
-        return True
-    desc_clean = strip_intermediary_bank_names(
-        f"{row.counterparty} {row.description} {row.sanitized_description}"
-    )
-    desc_tokens = extract_distinctive_tokens(desc_clean)
-    if own_company_name:
-        desc_tokens -= extract_core_company_tokens(own_company_name)
-    overlap = (desc_tokens & acc_tokens) - GENERIC_SECTOR_WORDS
-    if len(acc_tokens) >= 2:
-        return len(overlap) < 2
-    return len(overlap) < 1
-
-
-def _violates_third_party_102_guard(
-    row: StatementRow,
-    code: str,
-    own_company_name: str,
-) -> bool:
-    if not code.startswith("102") or is_fx_deal_description(row.description):
-        return False
-    if any(kw in fold_turkish(row.description) for kw in ("virman", "hesap arasi", "kendi hesab")):
-        return False
-    if not row.counterparty:
-        return False
-    cp_tokens = extract_core_company_tokens(row.counterparty)
-    if not cp_tokens:
-        return False
-    if not own_company_name:
-        return True
-    own_tokens = extract_core_company_tokens(own_company_name)
-    return bool(own_tokens and len(cp_tokens & own_tokens) / len(cp_tokens) < 0.75)
-
-
-def _violates_semantic_llm_guard(
-    row: StatementRow,
-    code: str,
-    name: str,
-) -> bool:
-    desc_low = fold_turkish(row.description)
-    if row.direction == "in" and code.startswith(("254", "255", "257")):
-        return True
-    if row.direction == "out" and code.startswith("190") and "vergi dairesi" in desc_low:
-        return True
-    if (
-        row.direction == "out"
-        and code.startswith("780")
-        and "vadeli" in desc_low
-        and "temdit" in desc_low
-    ):
-        return True
-    if is_fx_deal_description(row.description) and code.startswith(
-        ("600", "120", "320", "193", "360")
-    ):
-        return True
-    if is_bank_fee_description(row.description) and (
-        code.startswith(("180", "120", "320", "600"))
-        or (code.startswith("770") and is_forbidden_personnel_770(name))
-    ):
-        return True
-    if REVERSAL_PREFIX_RE.search(row.description or "") and code.startswith("649"):
-        return True
-    if (
-        row.direction == "in"
-        and code.startswith("780")
-        and any(w in desc_low for w in ("faiz", "temdit", "vadeli", "repo"))
-    ):
-        return True
-    if (
-        row.direction == "out"
-        and code.startswith(("120", "320"))
-        and is_loan_installment_or_penalty_description(row.description)
-    ):
-        return True
-    if (
-        row.direction == "out"
-        and code.startswith("102")
-        and is_masked_card_payment_description(row.description)
-    ):
-        return True
-    return is_bank_refund_description(row.description) and code.startswith(("300", "400"))
-
-
-def _validate_post_llm_decision(
-    row: StatementRow,
-    decision: MatchDecision,
-    chart: ChartOfAccounts,
-    *,
-    own_company_name: str = "",
-    bank_account_code: str = "",
-) -> MatchDecision | None:
-    """LLM önerisini deterministik güvenlik filtrelerinden geçirir; hatalıysa reddeder."""
-    code = decision.account_code.strip()
-    name = decision.account_name or chart.name_of(code)
-    if is_closed_account(name):
-        return None
-    if len(chart) > 0 and not chart.is_leaf_code(code):
-        return None
-    if _violates_bank_cross_check(row, name, chart, bank_account_code):
-        return None
-    if _violates_third_party_102_guard(row, code, own_company_name):
-        return None
-    if _violates_cari_name_match(row, code, name, own_company_name):
-        return None
-    if (
-        own_company_name
-        and is_self_company_virman_text(
-            row.description,
-            own_company_name,
-            row.counterparty,
-            chart=chart,
-        )
-        and code.startswith(("120", "320"))
-    ):
-        return None
-    if _violates_semantic_llm_guard(row, code, name):
-        return None
-    if (row.currency or "TRY").upper() != "TRY" and code.startswith(("120", "320")):
-        acc_curr, acc_explicit = chart.account_currency(code)
-        if not (acc_explicit and acc_curr == row.currency.upper()):
-            return None
-    return decision
-
-
 def _pick_chart_or_memory(
     row: StatementRow,
     memory: MemoryStore,
@@ -728,7 +362,6 @@ def _pick_chart_or_memory(
         direction=row.direction,
         excluded_codes=closed_codes,
     )
-    # Güçlü CHART karşı taraf eşleşmesi varsa gürültülü CACHE kaydının önüne geçsin.
     if chart_dec is not None and (chart_dec.confidence >= 0.85 or row.counterparty):
         return chart_dec
     if mem_dec is not None:
@@ -748,7 +381,6 @@ def _classify_row(
     opposite_102_code: str | None = None,
 ) -> MatchDecision:
     closed_codes = {acc.code for acc in chart.all_accounts() if is_closed_account(acc.name)}
-    # 0) Yalnızca kanıtlı (a/b/c) şirket içi virman -> 102.*
     self_virman = match_self_company_virman(
         row,
         chart,
@@ -771,14 +403,12 @@ def _classify_row(
         if cand_rule is not None and cand_rule.account_code not in closed_codes:
             if cand_rule.source == "unmatched":
                 unresolved_rule_fallback = cand_rule
-            else:
-                is_self_virman = (
-                    bank_account_code
-                    and cand_rule.account_code == bank_account_code
-                    and cand_rule.rule_id == "kurumsal_virman"
-                )
-                if not is_self_virman:
-                    decision = cand_rule
+            elif not (
+                bank_account_code
+                and cand_rule.account_code == bank_account_code
+                and cand_rule.rule_id == "kurumsal_virman"
+            ):
+                decision = cand_rule
     if decision is None:
         excluded_mem = closed_codes | ({bank_account_code} if bank_account_code else set())
         decision = _pick_chart_or_memory(
@@ -799,7 +429,7 @@ def _classify_row(
             candidates = chart.leaf_accounts()[:12]
         llm_dec = llm_client.suggest_account(row, candidates)
         if llm_dec is not None:
-            decision = _validate_post_llm_decision(
+            decision = validate_post_llm_decision(
                 row,
                 llm_dec,
                 chart,
@@ -855,7 +485,7 @@ def _enrich_rows_with_tcmb(
     return updated, rate_map
 
 
-def _apply_bank_currency_fallback(
+def apply_bank_currency_fallback(
     rows: list[StatementRow],
     bank_currency: str,
 ) -> tuple[list[StatementRow], int]:
@@ -920,21 +550,10 @@ def _resolve_opposite_102(
         if leg is not None:
             return leg
     if virman_registry is not None:
-        tl_val = (
-            row.tl_amount
-            if row.tl_amount is not None and row.tl_amount > 0
-            else (
-                quantize_money(row.abs_amount * row.exchange_rate)
-                if (row.currency or "TRY").upper() != "TRY"
-                and row.exchange_rate is not None
-                and row.exchange_rate > 0
-                else row.abs_amount
-            )
-        )
         hit = virman_registry.find_opposite_102(
             txn_date=row.txn_date,
             bank_code=bank_account_code,
-            tl_amount=tl_val,
+            tl_amount=resolve_row_tl_amount(row),
         )
         if hit:
             return hit
@@ -1009,17 +628,7 @@ def _filter_duplicate_virmans(
     review_items: list[tuple[StatementRow, MatchDecision]] = []
     skipped = 0
     for row, decision in decisions:
-        tl_val = (
-            row.tl_amount
-            if row.tl_amount is not None and row.tl_amount > 0
-            else (
-                quantize_money(row.abs_amount * row.exchange_rate)
-                if row.currency.upper() != "TRY"
-                and row.exchange_rate is not None
-                and row.exchange_rate > 0
-                else row.abs_amount
-            )
-        )
+        tl_val = resolve_row_tl_amount(row)
         dup: tuple[str, str] | None = None
         if cross_statement_index is not None and decision.account_code.startswith("102"):
             leg = cross_statement_index.find_counter_leg(bank_account_code, row)
@@ -1064,7 +673,10 @@ def _load_statement_rows_with_currency(
     chart: ChartOfAccounts,
     bank_code: str,
     warnings: list[str],
+    preloaded_rows: list[StatementRow] | None = None,
 ) -> list[StatementRow]:
+    if preloaded_rows is not None:
+        return preloaded_rows
     if statement_path.suffix.lower() == ".pdf":
         pdf_res = read_pdf_statement(statement_path)
         rows = pdf_res.rows
@@ -1074,117 +686,13 @@ def _load_statement_rows_with_currency(
     if len(chart) > 0 and bank_code in chart:
         bank_curr, bank_curr_explicit = chart.account_currency(bank_code)
         if bank_curr_explicit and bank_curr != "TRY":
-            rows, inferred_count = _apply_bank_currency_fallback(rows, bank_curr)
+            rows, inferred_count = apply_bank_currency_fallback(rows, bank_curr)
             if inferred_count > 0:
                 warnings.append(
                     f"{inferred_count} satırın para birimi mizan 102 hesabından {bank_curr} "
                     "olarak güncellendi."
                 )
     return rows
-
-
-def _is_matching_refund_pair(rev_row: StatementRow, orig_row: StatementRow) -> bool:
-    if abs((rev_row.txn_date - orig_row.txn_date).days) > 1 or orig_row.direction != "out":
-        return False
-    if rev_row.counterparty and orig_row.counterparty:
-        rev_tokens = extract_distinctive_tokens(rev_row.counterparty)
-        orig_tokens = extract_distinctive_tokens(orig_row.counterparty)
-        if rev_tokens and orig_tokens and not (rev_tokens & orig_tokens):
-            return False
-    return True
-
-
-def _is_matching_reversal_pair(rev_row: StatementRow, orig_row: StatementRow) -> bool:
-    if orig_row.direction == rev_row.direction:
-        return False
-    if abs((rev_row.txn_date - orig_row.txn_date).days) > 1:
-        return False
-    if quantize_money(orig_row.abs_amount) != quantize_money(rev_row.abs_amount):
-        return False
-    if (
-        rev_row.direction == "in"
-        and is_fee_reversal_description(rev_row.description)
-        and is_bank_fee_description(orig_row.description)
-    ):
-        return True
-    if rev_row.direction == "in" and is_bank_refund_description(rev_row.description):
-        return _is_matching_refund_pair(rev_row, orig_row)
-    rev_base_key = normalize_matching_key(_strip_reversal_prefix(rev_row.description))
-    orig_key = normalize_matching_key(orig_row.description)
-    return bool(rev_base_key and orig_key and rev_base_key == orig_key)
-
-
-def _partition_reversal_pairs(
-    rows: list[StatementRow],
-    bank_account_code: str,
-) -> tuple[list[StatementRow], list[tuple[StatementRow, MatchDecision]]]:
-    """Aynı gün (±1 gün), aynı tutar, zıt yönlü ters işlem/masraf iptal/iade çiftlerini atlar."""
-    rev_indices = [
-        i
-        for i, r in enumerate(rows)
-        if REVERSAL_PREFIX_RE.search(r.description or "")
-        or (
-            r.direction == "in"
-            and (
-                is_fee_reversal_description(r.description)
-                or is_bank_refund_description(r.description)
-            )
-        )
-    ]
-    if not rev_indices:
-        return rows, []
-
-    paired_map: dict[int, int] = {}
-    used_indices: set[int] = set()
-    for rev_idx in rev_indices:
-        rev_row = rows[rev_idx]
-        for orig_idx, orig_row in enumerate(rows):
-            if orig_idx == rev_idx or orig_idx in used_indices or orig_idx in rev_indices:
-                continue
-            if _is_matching_reversal_pair(rev_row, orig_row):
-                paired_map[rev_idx] = orig_idx
-                paired_map[orig_idx] = rev_idx
-                used_indices.add(rev_idx)
-                used_indices.add(orig_idx)
-                break
-
-    pending: list[StatementRow] = []
-    skipped: list[tuple[StatementRow, MatchDecision]] = []
-    for idx, row in enumerate(rows):
-        if idx in paired_map:
-            partner = rows[paired_map[idx]]
-            skipped.append(
-                (
-                    row,
-                    MatchDecision(
-                        account_code=bank_account_code,
-                        account_name="",
-                        source="reversal_pair",
-                        confidence=1.0,
-                        reason=(
-                            f"Aynı gün banka içi ters işlem çifti "
-                            f"(Satır {row.row_index} ↔ Satır {partner.row_index}, "
-                            "net 0,00 TL) — atlandı"
-                        ),
-                        review_required=False,
-                        rule_id="reversal_pair",
-                    ),
-                )
-            )
-            continue
-        if idx in rev_indices:
-            stripped_desc = _strip_reversal_prefix(row.description)
-            stripped_clean = _strip_reversal_prefix(row.sanitized_description or stripped_desc)
-            pending.append(
-                replace(
-                    row,
-                    description=stripped_desc or row.description,
-                    sanitized_description=stripped_clean,
-                )
-            )
-        else:
-            pending.append(row)
-    return pending, skipped
 
 
 def _partition_booked_rows(
@@ -1233,6 +741,40 @@ def _build_output_paths(
     return luca_path, review_path
 
 
+def _check_balance_ok(voucher_lines: list) -> bool:
+    try:
+        validate_voucher_balance(voucher_lines)
+        return True
+    except ValueError:
+        return False
+
+
+def _skipped_result(
+    statement_path: Path,
+    profile_name: str,
+    bank_code: str,
+    luca_path: Path,
+    review_path: Path,
+) -> PipelineResult:
+    return PipelineResult(
+        statement_path=statement_path,
+        profile_name=profile_name,
+        bank_account_code=bank_code,
+        luca_output_path=luca_path,
+        review_report_path=review_path,
+        row_count=0,
+        voucher_count=0,
+        voucher_line_count=0,
+        matched_count=0,
+        unmatched_count=0,
+        review_count=0,
+        total_in=Decimal("0.00"),
+        total_out=Decimal("0.00"),
+        skipped_already_ingested=True,
+        dry_run=False,
+    )
+
+
 def run_statement_pipeline(
     statement_path: Path,
     profile: ProfileConfig,
@@ -1253,6 +795,8 @@ def run_statement_pipeline(
     booked_ledger: BookedLedgerIndex | None = None,
     include_booked: bool = False,
     cross_statement_index: CrossStatementIndex | None = None,
+    preloaded_rows: list[StatementRow] | None = None,
+    preloaded_warnings: Sequence[str] = (),
 ) -> PipelineResult:
     """Tek ekstreyi işler; `dry_run=True` iken diske hiçbir dosya yazmaz."""
     start_ts = time.perf_counter()
@@ -1272,26 +816,12 @@ def run_statement_pipeline(
         and not dry_run
         and active_memory.is_file_ingested(statement_path, kind="statement")
     ):
-        return PipelineResult(
-            statement_path=statement_path,
-            profile_name=profile.name,
-            bank_account_code=clean_bank_code,
-            luca_output_path=luca_path,
-            review_report_path=review_path,
-            row_count=0,
-            voucher_count=0,
-            voucher_line_count=0,
-            matched_count=0,
-            unmatched_count=0,
-            review_count=0,
-            total_in=Decimal("0.00"),
-            total_out=Decimal("0.00"),
-            skipped_already_ingested=True,
-            dry_run=False,
+        return _skipped_result(
+            statement_path, profile.name, clean_bank_code, luca_path, review_path
         )
 
     chart, _ = load_or_refresh_chart(workspace, chart_path=chart_path, persist=not dry_run)
-    warnings: list[str] = []
+    warnings: list[str] = list(preloaded_warnings)
     if len(chart) > 0 and not chart.is_valid_code(clean_bank_code):
         warnings.append(
             f"Banka hesap kodu hesap planında bulunamadı: {clean_bank_code} (yine de işleniyor)."
@@ -1303,11 +833,12 @@ def run_statement_pipeline(
         chart,
         clean_bank_code,
         warnings,
+        preloaded_rows=preloaded_rows,
     )
     rows, tcmb_map = _enrich_rows_with_tcmb(rows, tcmb_client)
     if tcmb_client is not None and tcmb_client.warning:
         warnings.append(tcmb_client.warning)
-    pending_rows, reversal_decisions = _partition_reversal_pairs(rows, clean_bank_code)
+    pending_rows, reversal_decisions = partition_reversal_pairs(rows, clean_bank_code)
     pending_rows, booked_decisions = _partition_booked_rows(
         pending_rows,
         clean_bank_code,
@@ -1371,11 +902,6 @@ def run_statement_pipeline(
         (line.credit for line in voucher_lines if line.account_code == clean_bank_code),
         Decimal("0.00"),
     )
-    stmt_currency = _resolve_statement_currency(rows)
-    llm_calls = llm_client.llm_calls if llm_client is not None else 0
-    llm_prompt = llm_client.llm_prompt_tokens if llm_client is not None else 0
-    llm_completion = llm_client.llm_completion_tokens if llm_client is not None else 0
-    llm_total = llm_client.llm_total_tokens if llm_client is not None else 0
     if dry_run:
         sheet_count = len(chunk_voucher_lines(voucher_lines, max_rows=max_rows_per_sheet))
     else:
@@ -1392,7 +918,6 @@ def run_statement_pipeline(
             total_in=total_in,
             total_out=total_out,
         )
-        # İnceleme raporu başarıyla yazıldıktan sonra dosyayı işlendi olarak işaretle.
         active_memory.mark_file_ingested(
             path=statement_path,
             kind="statement",
@@ -1420,14 +945,14 @@ def run_statement_pipeline(
         warnings=tuple(warnings),
         layer_counts=layer_counts,
         dry_run=dry_run,
-        statement_currency=stmt_currency,
+        statement_currency=_resolve_statement_currency(rows),
         total_in_tl=total_in_tl,
         total_out_tl=total_out_tl,
         elapsed_seconds=round(time.perf_counter() - start_ts, 3),
-        llm_calls=llm_calls,
-        llm_prompt_tokens=llm_prompt,
-        llm_completion_tokens=llm_completion,
-        llm_total_tokens=llm_total,
+        llm_calls=llm_client.llm_calls if llm_client is not None else 0,
+        llm_prompt_tokens=llm_client.llm_prompt_tokens if llm_client is not None else 0,
+        llm_completion_tokens=llm_client.llm_completion_tokens if llm_client is not None else 0,
+        llm_total_tokens=llm_client.llm_total_tokens if llm_client is not None else 0,
         voucher_balance_ok=voucher_balance_ok,
         skipped_virman_count=skipped_virmans,
         skipped_booked_count=len(booked_decisions),
@@ -1435,11 +960,3 @@ def run_statement_pipeline(
         fallback_rate=round(fallback_rate, 4),
         quality_alarm=quality_alarm,
     )
-
-
-def _check_balance_ok(voucher_lines: list) -> bool:
-    try:
-        validate_voucher_balance(voucher_lines)
-        return True
-    except ValueError:
-        return False

@@ -10,7 +10,13 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from bank2luca.models import UNMATCHED_FALLBACK_CODE, MatchDecision, StatementRow, VoucherLine
+from bank2luca.models import (
+    TWO_DP,
+    UNMATCHED_FALLBACK_CODE,
+    MatchDecision,
+    StatementRow,
+    VoucherLine,
+)
 from bank2luca.tabular import fold_turkish, safe_cell
 
 LUCA_HEADERS: tuple[str, ...] = (
@@ -48,7 +54,6 @@ REVIEW_HEADERS: tuple[str, ...] = (
 
 MAX_ROWS_PER_SHEET = 400
 DEFAULT_DOCUMENT_TYPE = "MF"
-TWO_DP = Decimal("0.01")
 EIGHT_DP = Decimal("0.00000001")
 FX_EXCHANGE_MARKERS = (
     "doviz alis",

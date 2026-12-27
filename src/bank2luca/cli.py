@@ -41,7 +41,7 @@ from bank2luca.llm_client import (
     ensure_ollama_ready,
 )
 from bank2luca.memory import MemoryStore
-from bank2luca.models import PipelineResult
+from bank2luca.models import UNMATCHED_FALLBACK_CODE, PipelineResult
 from bank2luca.pdf_reader import (
     PDF_READ_ERRORS,
     PdfBalanceValidationError,
@@ -50,6 +50,7 @@ from bank2luca.pdf_reader import (
 from bank2luca.pipeline import (
     CrossStatementIndex,
     IntraCompanyTransferRegistry,
+    apply_bank_currency_fallback,
     build_cross_statement_index,
     load_or_refresh_chart,
     parse_statement_file,
@@ -307,7 +308,7 @@ def _render_result(result: PipelineResult) -> None:
 def _print_quality_alarm(fallback_rate: float) -> None:
     pct = fallback_rate * 100.0
     console.print(
-        f"[bold red]KALİTE ALARMI: Eşleşmeyen (999.99.999) oranı %{pct:.1f} "
+        f"[bold red]KALİTE ALARMI: Eşleşmeyen ({UNMATCHED_FALLBACK_CODE}) oranı %{pct:.1f} "
         "(> %3 eşiği). Çıktıyı Luca'ya aktarmadan önce inceleme raporunu "
         "kontrol edin.[/bold red]"
     )
@@ -415,6 +416,8 @@ def _run_single_auto_statement(
     booked_ledger: BookedLedgerIndex | None = None,
     include_booked: bool = False,
     cross_statement_index: CrossStatementIndex | None = None,
+    preloaded_rows: list | None = None,
+    preloaded_warnings: tuple[str, ...] = (),
 ) -> PipelineResult:
     """PWD otomatik akışında tek bir banka ekstresini algılayıp işler."""
     profile_name = profile_override or detect_statement_profile(statement_path)
@@ -445,6 +448,8 @@ def _run_single_auto_statement(
         booked_ledger=booked_ledger,
         include_booked=include_booked,
         cross_statement_index=cross_statement_index,
+        preloaded_rows=preloaded_rows,
+        preloaded_warnings=preloaded_warnings,
     )
 
 
@@ -563,8 +568,9 @@ def _build_auto_cross_index(
     booked_ledger: BookedLedgerIndex | None,
     *,
     force_flag: bool,
-) -> CrossStatementIndex:
+) -> tuple[CrossStatementIndex, dict[Path, tuple[list, tuple[str, ...]]]]:
     pass1_batches: list[tuple[str, list, str]] = []
+    parsed_cache: dict[Path, tuple[list, tuple[str, ...]]] = {}
     if chart is not None and len(chart) > 0:
         for stmt in active_statements:
             try:
@@ -578,19 +584,34 @@ def _build_auto_cross_index(
                         learned_bank_map=memory.bank_map,
                     )
                     b_code = b_code_hit.code if b_code_hit is not None else ""
-                if b_code:
-                    if stmt.suffix.lower() == ".pdf":
-                        rows = read_pdf_statement(stmt).rows
-                    else:
-                        rows = parse_statement_file(stmt, prof)
-                    pass1_batches.append((b_code, rows, stmt.name))
+                if not b_code:
+                    continue
+                stmt_warnings: list[str] = []
+                if stmt.suffix.lower() == ".pdf":
+                    pdf_res = read_pdf_statement(stmt)
+                    rows = pdf_res.rows
+                    stmt_warnings.extend(pdf_res.warnings)
+                else:
+                    rows = parse_statement_file(stmt, prof)
+                if b_code in chart:
+                    bank_curr, bank_curr_explicit = chart.account_currency(b_code)
+                    if bank_curr_explicit and bank_curr != "TRY":
+                        rows, inferred = apply_bank_currency_fallback(rows, bank_curr)
+                        if inferred > 0:
+                            stmt_warnings.append(
+                                f"{inferred} satırın para birimi mizan 102 hesabından "
+                                f"{bank_curr} olarak güncellendi."
+                            )
+                parsed_cache[stmt] = (rows, tuple(stmt_warnings))
+                pass1_batches.append((b_code, rows, stmt.name))
             except (*PDF_READ_ERRORS, KeyError):
                 continue
-    return build_cross_statement_index(
+    index = build_cross_statement_index(
         pass1_batches,
         booked_ledger=booked_ledger,
         prior_output_dir=(workspace.output_dir if not force_flag else None),
     )
+    return index, parsed_cache
 
 
 def _cmd_auto(args: argparse.Namespace) -> int:
@@ -655,7 +676,7 @@ def _cmd_auto(args: argparse.Namespace) -> int:
     )
     virman_registry = IntraCompanyTransferRegistry()
     force_flag = bool(getattr(args, "force", False))
-    cross_index = _build_auto_cross_index(
+    cross_index, parsed_cache = _build_auto_cross_index(
         active_statements,
         workspace,
         chart,
@@ -668,6 +689,7 @@ def _cmd_auto(args: argparse.Namespace) -> int:
     newly_learned: list[tuple[str, str, str]] = []
     results: list[PipelineResult] = []
     for statement in active_statements:
+        cached_rows, cached_warnings = parsed_cache.get(statement, (None, ()))
         try:
             result = _run_single_auto_statement(
                 statement_path=statement,
@@ -687,6 +709,8 @@ def _cmd_auto(args: argparse.Namespace) -> int:
                 booked_ledger=booked_ledger,
                 include_booked=include_booked,
                 cross_statement_index=cross_index,
+                preloaded_rows=cached_rows,
+                preloaded_warnings=cached_warnings,
             )
         except PdfBalanceValidationError as exc:
             console.print(f"[red]PDF Bakiye Hatası ({statement.name}):[/red] {exc}")
@@ -717,7 +741,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     chart_path = Path(args.chart) if args.chart else None
     chart, _ = load_or_refresh_chart(workspace, chart_path=chart_path, persist=False)
     memory = MemoryStore.load(workspace.memory_path)
-    discovered = discover_directory(workspace.root, max_depth=1)
+    discovered = discover_directory(workspace.root, max_depth=3)
     identity = detect_active_company(discovered)
     own_company_name = identity.name if identity is not None else ""
     newly_learned: list[tuple[str, str, str]] = []
@@ -754,6 +778,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
             muavin_files=discovered.muavins,
         )
     )
+    cross_index = build_cross_statement_index(
+        (),
+        booked_ledger=booked_ledger,
+        prior_output_dir=(workspace.output_dir if not args.force else None),
+    )
     try:
         result = _run_pipeline_with_progress(
             statement_path=statement_path,
@@ -771,6 +800,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             persist_memory=False,
             booked_ledger=booked_ledger,
             include_booked=include_booked,
+            cross_statement_index=cross_index,
         )
     except PdfBalanceValidationError as exc:
         console.print(f"[red]PDF Bakiye Hatası ({statement_path.name}):[/red] {exc}")

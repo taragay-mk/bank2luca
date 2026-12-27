@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,6 +14,9 @@ ProfileMode = Literal["split_columns", "signed_amount"]
 DecisionSource = Literal["rule", "memory", "llm", "unmatched", "booked", "reversal_pair"]
 
 UNMATCHED_FALLBACK_CODE = "999.99.999"
+TWO_DP = Decimal("0.01")
+FX_TL_TOLERANCE = Decimal("0.05")
+VIRMAN_DAY_TOLERANCE = 3  # ±1 iş günü (hafta sonu dahil)
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,18 @@ class StatementRow:
     def abs_amount(self) -> Decimal:
         """Tutarın mutlak değerini döndürür."""
         return abs(self.amount)
+
+
+def resolve_row_tl_amount(row: StatementRow) -> Decimal | None:
+    """Satırın TL karşılığını döndürür; dövizli satırda kur/TL yoksa `None`."""
+    curr = (row.currency or "TRY").upper()
+    if row.tl_amount is not None and row.tl_amount > 0:
+        return row.tl_amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    if curr == "TRY":
+        return row.abs_amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    if row.exchange_rate is not None and row.exchange_rate > 0:
+        return (row.abs_amount * row.exchange_rate).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    return None
 
 
 @dataclass(frozen=True)

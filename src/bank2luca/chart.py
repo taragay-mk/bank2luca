@@ -236,6 +236,13 @@ class ChartOfAccounts:
         info = self.get(code)
         return info.name if info else ""
 
+    def detect_account_bank_keys(self, code: str) -> set[str]:
+        """Hesap kodu ve adından TCMB banka anahtarlarını (`find_bank_keys_in_text`) döndürür."""
+        clean = code.strip()
+        if not clean:
+            return set()
+        return find_bank_keys_in_text(f"{clean} {self.name_of(clean)}")
+
     def search(
         self,
         query: str,
@@ -357,7 +364,9 @@ class ChartOfAccounts:
             "count": len(self._accounts),
             "accounts": [acc.to_dict() for acc in self.all_accounts()],
         }
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path = path.with_suffix(f"{path.suffix}.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(path)
         return path
 
     @classmethod
