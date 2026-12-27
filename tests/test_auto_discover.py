@@ -50,8 +50,9 @@ def test_discover_directory_scans_subdirs_and_ignores_hidden_and_outputs(tmp_pat
     _write_sample_statement_xlsx(tmp_path / ".git" / "git_stmt.xlsx")
     _write_sample_statement_xlsx(tmp_path / "__pycache__" / "cache_stmt.xlsx")
 
-    # Kendi ürettiğimiz *_luca.xlsx çıktısı banka ekstresi sayılmamalı
+    # Kendi ürettiğimiz *_luca.xlsx ve *_inceleme.xlsx çıktıları banka ekstresi sayılmamalı
     _write_sample_statement_xlsx(tmp_path / "2026" / "banka_luca.xlsx")
+    _write_sample_statement_xlsx(tmp_path / "2026" / "banka_inceleme.xlsx")
 
     discovered = discover_directory(tmp_path, max_depth=3)
     assert discovered.root == tmp_path.resolve()

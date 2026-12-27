@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from bank2luca.assets import list_builtin_profiles, load_default_rules_data, load_profile_data
-from bank2luca.models import StatementRow
+from bank2luca.chart import ChartOfAccounts
+from bank2luca.models import UNMATCHED_FALLBACK_CODE, AccountInfo, StatementRow
 from bank2luca.rules_engine import RulesEngine
 
 
@@ -70,9 +71,21 @@ review_required = false
         amount=Decimal("-12.50"),
         direction="out",
     )
-    bsmv_dec = engine.match(bsmv_row)
+    bsmv_no_chart = engine.match(bsmv_row)
+    assert bsmv_no_chart is not None
+    assert bsmv_no_chart.account_code == UNMATCHED_FALLBACK_CODE
+    assert bsmv_no_chart.review_required is True
+
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="770.01.001", name="Brüt Ücretler"),
+            AccountInfo(code="770.02.005", name="Banka Masraf ve Komisyon"),
+        ]
+    )
+    bsmv_dec = engine.match(bsmv_row, chart=chart)
     assert bsmv_dec is not None
-    assert bsmv_dec.account_code == "770.01.001"
+    assert bsmv_dec.account_code == "770.02.005"
+    assert bsmv_dec.review_required is False
 
     inflow_bsmv = StatementRow(
         row_index=3,

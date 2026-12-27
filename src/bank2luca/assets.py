@@ -8,6 +8,7 @@ from typing import Any
 
 PACKAGE_NAME = "bank2luca"
 DEFAULT_RULES_REL = ("assets", "rules", "default_rules.toml")
+TCMB_BANKS_REL = ("assets", "tcmb_banks.toml")
 PROFILES_DIR_REL = ("assets", "profiles")
 
 
@@ -27,6 +28,11 @@ def load_asset_toml(*parts: str) -> dict[str, Any]:
 def load_default_rules_data() -> dict[str, Any]:
     """Gömülü `assets/rules/default_rules.toml` içeriğini döndürür."""
     return load_asset_toml(*DEFAULT_RULES_REL)
+
+
+def load_tcmb_banks_data() -> dict[str, Any]:
+    """Gömülü `assets/tcmb_banks.toml` katılımcı banka listesini döndürür."""
+    return load_asset_toml(*TCMB_BANKS_REL)
 
 
 def list_builtin_profiles() -> list[str]:

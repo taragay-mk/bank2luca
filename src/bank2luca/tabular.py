@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import re
+import warnings
 from collections.abc import Sequence
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -30,6 +31,25 @@ TURKISH_FOLD_MAP = str.maketrans(
     }
 )
 
+MOJIBAKE_TR_MAP = str.maketrans(
+    {
+        "Þ": "Ş",
+        "þ": "ş",
+        "Ý": "İ",
+        "ý": "ı",
+        "Ð": "Ğ",
+        "ð": "ğ",
+    }
+)
+
+
+def repair_turkish_mojibake(text: str) -> str:
+    """UTF-8 içine sızmış `cp1254 -> latin-1` Türkçe mojibake karakterlerini onarır."""
+    if not any(ch in text for ch in "ÞþÝýÐð"):
+        return text
+    return text.translate(MOJIBAKE_TR_MAP)
+
+
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 DEFAULT_DATE_FORMATS = (
     "%d.%m.%Y",
@@ -43,6 +63,8 @@ CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 MULTI_SPACE_RE = re.compile(r"\s+")
 CURRENCY_SUFFIX_RE = re.compile(r"\b(TL|TRY|EUR|USD|GBP|CHF)\b|₺|€|\$|£", re.IGNORECASE)
 LEADING_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})")
+PDF_DATE_TOKEN_RE = re.compile(r"^\d{2}[./-]\d{2}[./-]\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?$")
+DOT4_AMOUNT_RE = re.compile(r"^[+-]?\d+\.\d{3,4}$")
 
 
 def normalize_header(value: Any) -> str:
@@ -107,7 +129,7 @@ def _normalize_numeric_text(text: str) -> str:
             return cleaned.replace(".", "").replace(",", ".")
         return cleaned.replace(",", "")
     if "," in cleaned:
-        if cleaned.count(",") == 1 and len(cleaned.split(",", 1)[1]) in (1, 2, 3, 4):
+        if cleaned.count(",") == 1 and 1 <= len(cleaned.split(",", 1)[1]) <= 8:
             return cleaned.replace(",", ".")
         return cleaned.replace(",", "")
     if cleaned.count(".") > 1:
@@ -207,7 +229,7 @@ def read_csv_rows(
 ) -> list[list[str]]:
     """CSV dosyasını `utf-8-sig`/`cp1254` algılamasıyla ham satır listesi olarak okur."""
     chosen_encoding = detect_csv_encoding(path, preferred=encoding)
-    raw_text = path.read_text(encoding=chosen_encoding, errors="replace")
+    raw_text = repair_turkish_mojibake(path.read_text(encoding=chosen_encoding, errors="replace"))
     chosen_delim = delimiter or detect_csv_delimiter(raw_text)
     if delimiter and raw_text and raw_text.splitlines()[0].count(delimiter) == 0:
         chosen_delim = detect_csv_delimiter(raw_text, preferred=delimiter)
@@ -216,19 +238,26 @@ def read_csv_rows(
 
 
 def read_xlsx_rows(path: Path, sheet_name: str | None = None) -> list[list[Any]]:
-    """XLSX dosyasını `openpyxl` read-only modda ham satır listesi olarak okur."""
-    wb = load_workbook(filename=path, read_only=True, data_only=True)
-    try:
-        ws = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
-        if ws is None:
-            return []
-        rows: list[list[Any]] = []
-        for row in ws.iter_rows(values_only=True):
-            if any(cell is not None and str(cell).strip() != "" for cell in row):
-                rows.append(list(row))
-        return rows
-    finally:
-        wb.close()
+    """XLSX dosyasını `openpyxl` read-only modda (`reset_dimensions`) ham satır olarak okur."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Workbook contains no default style.*",
+            category=UserWarning,
+        )
+        wb = load_workbook(filename=path, read_only=True, data_only=True)
+        try:
+            ws = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
+            if ws is None:
+                return []
+            ws.reset_dimensions()
+            rows: list[list[Any]] = []
+            for row in ws.iter_rows(values_only=True):
+                if any(cell is not None and str(cell).strip() != "" for cell in row):
+                    rows.append(list(row))
+            return rows
+        finally:
+            wb.close()
 
 
 def read_tabular_rows(

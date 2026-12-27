@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -10,6 +11,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from bank2luca.memory import MemoryStore
@@ -22,27 +24,68 @@ from bank2luca.tabular import (
     read_xlsx_rows,
 )
 
-YEVMİYE_ALIASES: dict[str, tuple[str, ...]] = {
-    "entry_no": ("fis no", "yevmiye no", "madde no", "evrak no"),
-    "entry_date": ("fis tarihi", "yevmiye tarihi", "tarih"),
-    "description": ("detay aciklama", "aciklama", "fis aciklama", "satir aciklama"),
-    "account_code": ("hesap kodu", "kebir", "kod"),
-    "account_name": ("hesap adi", "hesap ismi", "adi"),
-    "debit": ("borc", "borc tutari", "debit"),
-    "credit": ("alacak", "alacak tutari", "credit"),
-}
+YEVMIYE_ALIASES: MappingProxyType[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "entry_no": ("fis no", "yevmiye no", "madde no", "evrak no"),
+        "entry_date": ("fis tarihi", "yevmiye tarihi", "tarih"),
+        "description": ("detay aciklama", "aciklama", "fis aciklama", "satir aciklama"),
+        "account_code": ("hesap kodu", "kebir", "kod"),
+        "account_name": ("hesap adi", "hesap ismi", "adi"),
+        "debit": ("borc", "borc tutari", "debit"),
+        "credit": ("alacak", "alacak tutari", "credit"),
+    }
+)
 
 EXCLUDED_EDEFTER_MARKERS = ("-K-", "-YB-", "-KB-")
-EDEFTER_XML_SIGNATURES = (
-    "<edefter:defter",
+EDEFTER_YEVMIYE_CONTENT_SIGNATURES = (
     "<gl-cor:accountingEntries",
     "accountingEntries",
     "<gl-cor:entryHeader",
+    "entryHeader",
 )
+KEBIR_ONLY_SIGNATURES = ("<edefter:kebir", "<gl-cor:entryType>kebir")
+VOUCHER_BANNER_RE = re.compile(
+    r"(\d+)\s*-{3,}\s*(\d+)\s*-{3,}\s*([A-Za-zÇĞİÖŞÜçğıöşü]+)\s*-{3,}\s*(\d{2}[./]\d{2}[./]\d{4})"
+)
+LUCA_ACCOUNT_CODE_RE = re.compile(r"^\d{3}(?:[.\-/][A-Za-z0-9çğıöşüÇĞİÖŞÜ_]+)*$")
 
 
-def local_tag(tag: str) -> str:
-    """XML etiketinden namespace önekini kaldırır."""
+def parse_luca_voucher_banner(row: list[Any]) -> tuple[str, date, str] | None:
+    """`01854-----01854-----MAHSUP-----01/10/2026` gibi Luca fiş başlık satırını ayrıştırır."""
+    for cell in row:
+        if cell is None:
+            continue
+        match = VOUCHER_BANNER_RE.search(str(cell))
+        if match:
+            entry_no = match.group(1).strip()
+            voucher_type = match.group(3).strip().upper()
+            parsed_date = parse_date(match.group(4)) or date.today()
+            return entry_no, parsed_date, voucher_type
+    return None
+
+
+def filter_leaf_account_codes(codes: list[str]) -> set[str]:
+    """Ara/grup hesaplarını (`102`, `102.06`) eleyip yalnızca yaprak kodları döndürür."""
+    unique = set(codes)
+    parents: set[str] = set()
+    for code in unique:
+        if any(
+            other != code
+            and (
+                other.startswith(f"{code}.")
+                or other.startswith(f"{code}-")
+                or other.startswith(f"{code}/")
+            )
+            for other in unique
+        ):
+            parents.add(code)
+    return unique - parents
+
+
+def local_tag(tag: Any) -> str:
+    """XML etiketinden namespace önekini kaldırır (namespace bağımsız)."""
+    if not isinstance(tag, str):
+        return ""
     return tag.rsplit("}", 1)[-1]
 
 
@@ -55,21 +98,23 @@ def find_child_text(element: ET.Element, target_name: str) -> str:
 
 
 def is_yevmiye_xml_member(name: str, head_bytes: bytes = b"") -> bool:
-    """Dosya adı veya XML başlangıcına göre Yevmiye Defteri XML'i olup olmadığını belirler.
+    """Dosya adı ve XML içeriğine göre Yevmiye Defteri XML'i olup olmadığını belirler.
 
-    Kebir (`-K-`) ve Berat (`-YB-`, `-KB-`) dosyaları açıkça hariç tutulur.
+    Kebir (`-K-`) ve Berat (`-YB-`, `-KB-`) dosyaları ile `entryHeader`/`accountingEntries`
+    içermeyen XML'ler hariç tutulur.
     """
     upper_name = Path(name).name.upper()
     if not upper_name.endswith(".XML"):
         return False
     if any(marker in upper_name for marker in EXCLUDED_EDEFTER_MARKERS):
         return False
-    if "-Y-" in upper_name:
-        return True
     if not head_bytes:
-        return False
+        return "-Y-" in upper_name
     head_text = head_bytes.decode("utf-8", errors="ignore")
-    return any(sig in head_text for sig in EDEFTER_XML_SIGNATURES)
+    head_lower = head_text.lower()
+    if any(sig in head_lower for sig in KEBIR_ONLY_SIGNATURES):
+        return False
+    return any(sig in head_text for sig in EDEFTER_YEVMIYE_CONTENT_SIGNATURES)
 
 
 def read_edefter_xml_bytes(data: bytes) -> list[JournalEntry]:
@@ -98,7 +143,7 @@ def read_edefter_xml_bytes(data: bytes) -> list[JournalEntry]:
             entries.append(
                 JournalEntry(
                     entry_no=entry_no,
-                    entry_date=entry_date,
+                    entry_date=item["posting_date"] or entry_date,
                     description=item["comment"] or header_comment,
                     account_code=item["code"],
                     account_name=item["name"],
@@ -164,49 +209,70 @@ def read_edefter_zip(zip_path: Path) -> list[JournalEntry]:
 
 
 def _parse_xml_detail(detail: ET.Element, fallback_comment: str) -> dict[str, Any]:
-    code = find_child_text(detail, "accountMainID")
-    name = find_child_text(detail, "accountMainDescription")
+    main_code = find_child_text(detail, "accountMainID")
+    main_name = find_child_text(detail, "accountMainDescription")
+    sub_code = find_child_text(detail, "accountSubID")
+    sub_name = find_child_text(detail, "accountSubDescription")
+    code = sub_code or main_code
+    name = sub_name or main_name
     comment = find_child_text(detail, "detailComment") or fallback_comment
+    posting_date = parse_date(find_child_text(detail, "postingDate"))
     amount = parse_turkish_decimal(find_child_text(detail, "amount"), Decimal("0.00"))
     dc_code = find_child_text(detail, "debitCreditCode").upper()
     assert amount is not None
-    debit = amount if dc_code in ("D", "B", "DEBIT", "BORC") else Decimal("0.00")
+    debit = amount if dc_code in ("D", "B", "DEBIT", "BORC", "BORÇ") else Decimal("0.00")
     credit = amount if dc_code in ("C", "A", "CREDIT", "ALACAK") else Decimal("0.00")
     return {
         "code": code,
         "name": name,
         "comment": comment,
+        "posting_date": posting_date,
         "debit": debit,
         "credit": credit,
     }
 
 
 def parse_luca_yevmiye_xlsx(path: Path) -> list[JournalEntry]:
-    """Luca Yevmiye XLSX çıktısını `JournalEntry` listesi olarak okur."""
+    """Luca Yevmiye XLSX çıktısını fiş başlıklarını taşıyarak yaprak satırlardan okur."""
     rows = read_xlsx_rows(path)
     header_info = find_header_row(
         rows,
-        [YEVMİYE_ALIASES["account_code"], YEVMİYE_ALIASES["debit"], YEVMİYE_ALIASES["credit"]],
+        [YEVMIYE_ALIASES["account_code"], YEVMIYE_ALIASES["debit"], YEVMIYE_ALIASES["credit"]],
         min_matches=2,
+        max_scan=30,
     )
     if header_info is None:
         return []
     header_idx, headers = header_info
-    mapping = map_header_indices(headers, YEVMİYE_ALIASES)
+    mapping = map_header_indices(headers, YEVMIYE_ALIASES)
     if "account_code" not in mapping:
         return []
 
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    active_entry_no = ""
+    active_date: date | None = None
     for row_num, row in enumerate(rows[header_idx + 1 :], start=1):
-        parsed = _extract_yevmiye_row(row, mapping, row_num)
+        banner = parse_luca_voucher_banner(row)
+        if banner is not None:
+            active_entry_no, active_date, _ = banner
+            continue
+        parsed = _extract_yevmiye_row(
+            row,
+            mapping,
+            row_num,
+            context_entry_no=active_entry_no,
+            context_date=active_date,
+        )
         if parsed is not None:
             grouped[parsed["entry_no"]].append(parsed)
 
     entries: list[JournalEntry] = []
     for entry_no, group in grouped.items():
-        all_codes = [item["code"] for item in group]
-        for item in group:
-            counterparts = tuple(sorted({c for c in all_codes if c != item["code"]}))
+        leaf_codes = filter_leaf_account_codes([item["code"] for item in group])
+        leaf_items = [item for item in group if item["code"] in leaf_codes]
+        all_leaf_codes = [item["code"] for item in leaf_items]
+        for item in leaf_items:
+            counterparts = tuple(sorted({c for c in all_leaf_codes if c != item["code"]}))
             entries.append(
                 JournalEntry(
                     entry_no=entry_no,
@@ -233,18 +299,22 @@ def _extract_yevmiye_row(
     row: list[Any],
     mapping: dict[str, int],
     fallback_no: int,
+    context_entry_no: str = "",
+    context_date: date | None = None,
 ) -> dict[str, Any] | None:
     raw_code = _cell(row, mapping.get("account_code"))
     if raw_code is None:
         return None
     code = str(raw_code).strip()
-    if not code or not code[0].isdigit():
+    if not LUCA_ACCOUNT_CODE_RE.match(code):
         return None
     raw_no = _cell(row, mapping.get("entry_no"))
     entry_no = (
-        str(raw_no).strip() if raw_no is not None and str(raw_no).strip() else str(fallback_no)
+        str(raw_no).strip()
+        if raw_no is not None and str(raw_no).strip()
+        else (context_entry_no or str(fallback_no))
     )
-    entry_date = parse_date(_cell(row, mapping.get("entry_date"))) or date.today()
+    entry_date = parse_date(_cell(row, mapping.get("entry_date"))) or context_date or date.today()
     raw_desc = _cell(row, mapping.get("description"))
     raw_name = _cell(row, mapping.get("account_name"))
     debit = parse_turkish_decimal(_cell(row, mapping.get("debit")), Decimal("0.00")) or Decimal("0")

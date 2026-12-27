@@ -30,6 +30,7 @@ class MemoryStore:
         self.path = path
         self.mappings: dict[str, dict[str, Any]] = {}
         self.ingested_files: dict[str, dict[str, Any]] = {}
+        self.bank_map: dict[str, str] = {}
         self.metadata: dict[str, Any] = {"version": MEMORY_SCHEMA_VERSION}
 
     @classmethod
@@ -42,6 +43,9 @@ class MemoryStore:
         if isinstance(raw, dict):
             store.mappings = dict(raw.get("mappings", {}))
             store.ingested_files = dict(raw.get("ingested_files", {}))
+            store.bank_map = {
+                str(k): str(v).strip() for k, v in raw.get("bank_map", {}).items() if str(v).strip()
+            }
             store.metadata = dict(raw.get("metadata", {"version": MEMORY_SCHEMA_VERSION}))
         return store
 
@@ -68,7 +72,22 @@ class MemoryStore:
             },
             "mappings": self.mappings,
             "ingested_files": self.ingested_files,
+            "bank_map": self.bank_map,
         }
+
+    def lookup_bank_account(self, key: str) -> str | None:
+        """Kalıcı `hesap_no/iban -> 102.*` eşleşmesini döndürür."""
+        clean_key = key.strip()
+        if not clean_key:
+            return None
+        return self.bank_map.get(clean_key) or None
+
+    def learn_bank_account(self, key: str, account_code: str) -> None:
+        """`hesap_no/iban -> 102.*` eşleşmesini kalıcı hafızaya kaydeder."""
+        clean_key = key.strip()
+        clean_code = account_code.strip()
+        if clean_key and clean_code:
+            self.bank_map[clean_key] = clean_code
 
     def learn(
         self,
@@ -102,8 +121,14 @@ class MemoryStore:
         entry["updated_at"] = datetime.now(UTC).isoformat()
         return key
 
-    def lookup(self, text: str, direction: str = "any") -> MatchDecision | None:
-        """Açıklamaya göre hafızada en güçlü hesap eşleşmesini döndürür."""
+    def lookup(
+        self,
+        text: str,
+        direction: str = "any",
+        *,
+        excluded_codes: set[str] | None = None,
+    ) -> MatchDecision | None:
+        """Açıklamaya göre hafızada en güçlü (açık) hesap eşleşmesini döndürür."""
         key = normalize_matching_key(text)
         if not key:
             return None
@@ -115,7 +140,7 @@ class MemoryStore:
 
         counts: dict[str, int] = entry.get("counts", {})
         account_code = str(entry.get("account_code", "")).strip()
-        if not account_code:
+        if not account_code or (excluded_codes and account_code in excluded_codes):
             return None
         total = sum(counts.values()) or 1
         top = counts.get(account_code, 1)

@@ -1,10 +1,10 @@
 # bank2luca
 
-Türkiye bankalarına ait hesap ekstrelerini (CSV / XLSX), **Luca MMP** ile uyumlu **14 sütunlu (A:N) MF mahsup fişi** Excel dosyalarına dönüştüren CLI aracı.
+Türkiye bankalarına ait hesap ekstrelerini (CSV / XLSX / dijital PDF), **Luca MMP** ile uyumlu **14 sütunlu (A:N) MF mahsup fişi** Excel dosyalarına dönüştüren CLI aracı.
 
-- **Sıfır `pandas` bağımlılığı** — yalnızca `openpyxl`, `httpx`, `rich` ve Python 3.11+ standart kütüphanesi.
-- **Katmanlı, taşınabilir mimari** — gömülü TOML varlıkları (`importlib.resources`), `Decimal` Türkçe sayı desteği, `utf-8-sig`/`cp1254` CSV okuyucu ve SHA-256 tabanlı `ingested_files` takibi.
-- **Kural + Hafıza + Yevmiye Öğrenme + Opsiyonel Ollama** — GİB e-Defter XML ve Luca Yevmiye XLSX dosyalarından otomatik karşı hesap öğrenimi; eşleşmeyen satırlar için circuit-breaker korumalı yerel LLM önerisi.
+- **Sıfır `pandas` bağımlılığı** — yalnızca `openpyxl`, `httpx`, `rich`, `pdfplumber` ve Python 3.11+ standart kütüphanesi.
+- **Taşınabilir mimari** — gömülü TOML profilleri, rol bazlı `default_rules.toml` (sabit alt hesap kodu yok), 70 bankalık TCMB 2026 katılımcı kayıt defteri (`assets/tcmb_banks.toml`), `Decimal` Türkçe sayı desteği, `utf-8-sig`/`cp1254` + mojibake onarımı ve SHA-256 tabanlı `ingested_files` takibi.
+- **Ön-filtre + Kural + Hafıza + Öğrenme + Opsiyonel Ollama** — güncel defter (`e-Defter` / `Yevmiye XLSX` / `102 Muavin`) ve iki turlu çapraz virman ön-elemesi, TCMB günlük kur çekimi ve circuit-breaker korumalı yerel Ollama önerisi (kapalıysa otomatik yerel başlatma / deterministik fallback).
 
 ## Kurulum
 
@@ -16,57 +16,81 @@ uv sync
 
 ### Parametresiz PWD (Otomatik Keşif) Akışı
 
-Ekstre, hesap planı ve varsa e-Defter XML / Luca Yevmiye XLSX dosyalarının bulunduğu klasörde:
+Ekstre, mizan/hesap planı ve varsa e-Defter XML/ZIP, Luca Yevmiye XLSX veya `*muavin*.xlsx` dosyalarının bulunduğu klasörde:
 
 ```bash
-uv run bank2luca --bank-account 102.01.001
-```
+# Tam akış (Ollama açıksa veya yerel kuruluysa otomatik kullanılır)
+uv run bank2luca
 
-Araç sırasıyla:
-1. Hesap planını bulup `data/accounts_cache.json` içine önbelleğe alır.
-2. Yevmiye/e-Defter dosyalarını tarayıp `data/memory.json` içine karşı hesap eşleşmelerini öğrenir.
-3. Banka ekstrelerinin profilini (`standard` / `signed_amount`) algılayıp işler.
-4. Her ekstre için `output/` altında 14 sütunlu Luca fişi (sayfa başı en fazla **400 satır**) ve `Inceleme_Raporu` Excel dosyasını üretir.
-5. `Inceleme_Raporu` başarıyla yazıldıktan sonra dosyayı `ingested_files` listesine kaydeder.
+# Diske dosya yazmadan keşif ve katman dağılımı önizlemesi
+uv run bank2luca --dry-run
+
+# Tam deterministik / offline çalışma (Ollama ve TCMB kapalı)
+uv run bank2luca --no-llm --no-tcmb
+
+# Defterde zaten kayıtlı hareketleri de yeniden işle
+uv run bank2luca --include-booked --force
+```
 
 ### Alt Komutlar
 
 ```bash
 # Tek bir ekstreyi belirli profil ve hesap kodu ile çalıştır
-uv run bank2luca run ekstre.csv -p signed_amount -b 102.01.001 -c hesap_plani.xlsx
+uv run bank2luca run ekstre.csv -p signed_amount -b 102.XX.XXX -c mizan.xlsx
 
-# Eşleşmeyen satırlar için Ollama desteği ile çalıştır
-uv run bank2luca run ekstre.xlsx -b 102.01.001 --llm
+# Dry-run, TCMB tarih kuralı ve Ollama otomatik başlatma kontrolü
+uv run bank2luca run ekstre.xlsx -c mizan.xlsx --dry-run --tcmb-date-mode prev-business-day --no-auto-start-ollama
 
-# GİB e-Defter XML veya Luca Yevmiye XLSX dosyasından öğren
-uv run bank2luca learn yevmiye.xml luca_yevmiye.xlsx
+# GİB e-Defter XML/ZIP veya Luca Yevmiye XLSX dosyasından öğren
+uv run bank2luca learn yevmiye.xml edefter.zip luca_yevmiye.xlsx
 
 # Özelleştirilebilir yeni banka profili şablonu oluştur
-uv run bank2luca profile-init vakifbank --base standard -b 102.01.001
+uv run bank2luca profile-init ozel_banka --base standard -b 102.XX.XXX
 
 # Hafızayı dışa / içe aktar (birleştir)
 uv run bank2luca export hafiza_yedek.json
 uv run bank2luca import hafiza_yedek.json
 ```
 
+### Başlıca CLI Bayrakları
+
+| Bayrak | Açıklama |
+| --- | --- |
+| `-p, --profile` | Banka profili adı veya TOML yolu (boşsa otomatik algılanır) |
+| `-b, --bank-account` | Varsayılan `102.*` hesap kodu (boşsa akıllı eşleştirme / numaralı menü) |
+| `--dry-run` | Diske hiçbir dosya yazmadan keşif ve katman önizlemesi yapar |
+| `--force` | Daha önce işlenmiş dosyaları yeniden işler |
+| `--include-booked` | Güncel defterde kayıtlı görünen banka hareketlerini de işler |
+| `--no-llm` | Ollama LLM öneri katmanını kapatır |
+| `--no-auto-start-ollama` | Ollama kapalıysa arka planda otomatik `ollama serve` başlatmaz |
+| `--ollama-url` / `--model` | Ollama adresi ve model adı (boşsa `/api/tags` üzerinden seçilir) |
+| `--no-tcmb` | TCMB kur sorgusunu kapatır (tam offline mod) |
+| `--tcmb-date-mode` | `prev-business-day` (varsayılan) veya `same-day` |
+
 ## Mimari Katmanlar (`src/bank2luca/`)
 
 | Modül | Görev |
 | --- | --- |
 | `assets.py` | `resources.files("bank2luca")` ile gömülü TOML varlıklarını okur |
-| `tabular.py` | Tarih, Türkçe `Decimal`, `safe_cell`, CSV (`utf-8-sig`/`cp1254`) ve XLSX ham okuma |
-| `models.py` | Veri modelleri (`StatementRow`, `AccountInfo`, `Rule`, `VoucherLine`, `PipelineResult`) |
-| `sanitizer.py` | Luca SQL güvenli karakter temizleme, kısaltma ve döviz kuru koruma |
-| `rules_engine.py` | Öncelikli TOML kural motoru (`default_rules.toml` + `rules/local_rules.toml`) |
-| `chart.py` | Hesap planı yükleme, arama, doğrulama ve `accounts_cache.json` önbelleği |
-| `memory.py` | JSON karşı hesap hafızası ve SHA-256 tabanlı `ingested_files` takibi |
-| `journal_learner.py` | GİB e-Defter XML ve Luca Yevmiye XLSX üzerinden otomatik öğrenme |
-| `auto_discover.py` | PWD içi dosya sınıflandırma ve profil (`standard`/`signed_amount`) algılama |
-| `llm_client.py` | Ollama `/api/tags` model keşfi, `qwen3` için `think: false`, circuit-breaker fallback |
-| `luca_writer.py` | 14 sütun (A:N) `MF` fiş yazıcı (400 satır sınırı) ve `Inceleme_Raporu` |
+| `bank_registry.py` | 2026 TCMB 70 bankalık merkezi kayıt defteri (`code`, `IBAN`, alias, soyma) |
+| `normalization.py` | Ortak Türkçe unvan/kısaltma genişletme, IBAN, toksik ifade ve hesap soneki çıkarıcıları |
+| `tabular.py` | Tarih, Türkçe `Decimal`, `safe_cell`, CSV (`utf-8-sig`/`cp1254` + mojibake) ve XLSX okuma |
+| `models.py` | Veri modelleri ve `UNMATCHED_FALLBACK_CODE` (`999.99.999`) |
+| `sanitizer.py` | Açıklama ön temizliği, karşı taraf çıkarımı, FX detay ve döviz kuru koruma |
+| `rules_engine.py` | Rol bazlı TOML kural motoru + vadeli, kredi, kart, AKPOS, masraf ve virman kuralları |
+| `chart.py` | Luca Mizan yükleme, yaprak-hesap zorunluluğu, döviz uyumu ve `102.*` / cari eşleştirme |
+| `memory.py` | JSON karşı hesap hafızası, kalıcı `bank_map` ve SHA-256 `ingested_files` takibi |
+| `journal_learner.py` | GİB e-Defter XML/ZIP (bellekten) ve Luca Yevmiye XLSX öğrenimi |
+| `booked_ledger.py` | `e-Defter > Yevmiye XLSX > Muavin XLSX` öncelikli 1-1 tüketimli defter ön-filtresi |
+| `company_identity.py` | Aktif şirket kimliği tespiti ve yabancı şirket ekstresi koruması |
+| `auto_discover.py` | Alt klasör keşfi, `.xls` LibreOffice dönüşümü ve profil algılama |
+| `pdf_reader.py` | `pdfplumber` koordinat tabanlı dijital PDF okuyucu ve yürüyen bakiye kapısı |
+| `tcmb.py` | Stdlib TCMB günlük XML kur istemcisi, disk önbelleği ve devre kesici |
+| `llm_client.py` | Ollama `/api/tags` keşfi, `think: false`, token telemetrisi ve circuit-breaker |
+| `luca_writer.py` | 14 sütun (A:N) `MF` fiş yazıcı (400 satır sınırı, döviz/AKPOS) ve `Inceleme_Raporu` |
 | `workspace.py` | Çalışma dizini yolları ve profil yönetimi |
-| `pipeline.py` | `accounts_cache.json` + rapor sonrası `mark_file_ingested` orkestrasyonu |
-| `cli.py` | Parametresiz PWD akışı (`_cmd_auto` / `_run_single_auto_statement`) ve alt komutlar |
+| `pipeline.py` | İki turlu çapraz virman, ters işlem/iade çiftleri, post-LLM güvenlik ve kalite alarmı |
+| `cli.py` | Parametresiz PWD akışı, alt komutlar ve genel performans özeti |
 
 ## Geliştirme ve Test
 
@@ -74,7 +98,7 @@ uv run bank2luca import hafiza_yedek.json
 uv sync
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest
+uv run pytest -v
 ```
 
 Taşınabilirlik ayrıntıları için [docs/PORTABILITY.md](docs/PORTABILITY.md) dosyasına bakın.

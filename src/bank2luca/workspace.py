@@ -22,6 +22,7 @@ class WorkspacePaths:
     rules_dir: Path
     memory_path: Path
     accounts_cache_path: Path
+    tcmb_cache_path: Path
     local_rules_path: Path
 
     @classmethod
@@ -37,6 +38,7 @@ class WorkspacePaths:
             rules_dir=resolved / "rules",
             memory_path=data_dir / "memory.json",
             accounts_cache_path=data_dir / "accounts_cache.json",
+            tcmb_cache_path=data_dir / "tcmb_rates_cache.json",
             local_rules_path=resolved / "rules" / "local_rules.toml",
         )
 
