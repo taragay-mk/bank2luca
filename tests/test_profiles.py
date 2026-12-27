@@ -325,6 +325,56 @@ def test_isbank_xlsx_profile_synthetic(tmp_path: Path) -> None:
     _assert_102_booking(rows)
 
 
+def test_isbank_system_zero_row_skipped_and_dash_timestamp_parsed(tmp_path: Path) -> None:
+    path = _save_xlsx(
+        tmp_path / "isbank_sistem.xlsx",
+        [
+            [
+                "Tarih/Saat",
+                "Valör",
+                "Kanal/Şube",
+                "İşlem Tutarı*",
+                "Bakiye",
+                "Ek Hesap\nBakiyesi",
+                "İşlem",
+                "İşlem Tipi",
+                "Açıklama",
+                "Referans",
+            ],
+            [
+                "30/07/2026-17:37:09",
+                "30/07/2026",
+                "SYS",
+                0.0,
+                1000.0,
+                0.0,
+                "SI",
+                "Sistem",
+                "Sıfır Tutarlı Sistem Satırı",
+                "SYS1",
+            ],
+            [
+                "30/07/2026-17:38:09",
+                "30/07/2026",
+                "INT",
+                -450.25,
+                549.75,
+                0.0,
+                "EF",
+                "EFT",
+                "Gerçek Ödeme",
+                "REF9",
+            ],
+        ],
+    )
+    rows = parse_statement_file(path, load_profile("isbank_xlsx"))
+    assert len(rows) == 1
+    assert rows[0].txn_date == date(2026, 7, 30)
+    assert rows[0].direction == "out"
+    assert rows[0].abs_amount == Decimal("450.25")
+    assert rows[0].reference == "REF9"
+
+
 def test_ba_flag_overrides_unsigned_amounts_for_qnb_and_vakifbank(tmp_path: Path) -> None:
     """İşaretsiz pozitif tutar gelse bile B/A sütunu ('A'->102 Borç, 'B'->102 Alacak) belirler."""
     qnb_path = _save_xlsx(

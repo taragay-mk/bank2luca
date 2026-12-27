@@ -4,14 +4,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Literal
 
 Direction = Literal["in", "out"]
 RuleDirection = Literal["in", "out", "any"]
 ProfileMode = Literal["split_columns", "signed_amount"]
-DecisionSource = Literal["rule", "memory", "llm", "unmatched"]
+DecisionSource = Literal["rule", "memory", "llm", "unmatched", "booked", "reversal_pair"]
+
+UNMATCHED_FALLBACK_CODE = "999.99.999"
+TWO_DP = Decimal("0.01")
+FX_TL_TOLERANCE = Decimal("0.05")
+VIRMAN_DAY_TOLERANCE = 3  # ±1 iş günü (hafta sonu dahil)
 
 
 @dataclass(frozen=True)
@@ -48,11 +53,27 @@ class StatementRow:
     sanitized_description: str = ""
     exchange_rate: Decimal | None = None
     source_file: str = ""
+    tl_amount: Decimal | None = None
+    is_fx_exchange: bool = False
+    commission_amount: Decimal | None = None
+    commission_account_code: str = ""
 
     @property
     def abs_amount(self) -> Decimal:
         """Tutarın mutlak değerini döndürür."""
         return abs(self.amount)
+
+
+def resolve_row_tl_amount(row: StatementRow) -> Decimal | None:
+    """Satırın TL karşılığını döndürür; dövizli satırda kur/TL yoksa `None`."""
+    curr = (row.currency or "TRY").upper()
+    if row.tl_amount is not None and row.tl_amount > 0:
+        return row.tl_amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    if curr == "TRY":
+        return row.abs_amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    if row.exchange_rate is not None and row.exchange_rate > 0:
+        return (row.abs_amount * row.exchange_rate).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    return None
 
 
 @dataclass(frozen=True)
@@ -62,10 +83,16 @@ class AccountInfo:
     code: str
     name: str
     currency: str = "TRY"
+    currency_explicit: bool = False
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, Any]:
         """JSON önbellek için sözlük gösterimi."""
-        return {"code": self.code, "name": self.name, "currency": self.currency}
+        return {
+            "code": self.code,
+            "name": self.name,
+            "currency": self.currency,
+            "currency_explicit": self.currency_explicit,
+        }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AccountInfo:
@@ -74,6 +101,7 @@ class AccountInfo:
             code=str(data["code"]).strip(),
             name=str(data.get("name", "")).strip(),
             currency=str(data.get("currency", "TRY")).strip() or "TRY",
+            currency_explicit=bool(data.get("currency_explicit", False)),
         )
 
 
@@ -84,7 +112,9 @@ class Rule:
     rule_id: str
     name: str
     priority: int
-    account_code: str
+    account_code: str = ""
+    account_prefix: str = ""
+    role: str = ""
     direction: RuleDirection = "any"
     keywords: tuple[str, ...] = ()
     regex: str = ""
@@ -123,7 +153,7 @@ class VoucherLine:
     credit: Decimal = Decimal("0.00")
     quantity: Decimal | None = None
     document_type: str = "MF"
-    currency: str = "TRY"
+    currency: str | None = "TRY"
     exchange_rate: Decimal | None = None
     fx_amount: Decimal | None = None
 
@@ -175,3 +205,19 @@ class PipelineResult:
     llm_used: int = 0
     skipped_already_ingested: bool = False
     warnings: tuple[str, ...] = ()
+    layer_counts: dict[str, int] = field(default_factory=dict)
+    dry_run: bool = False
+    statement_currency: str = "TRY"
+    total_in_tl: Decimal = Decimal("0.00")
+    total_out_tl: Decimal = Decimal("0.00")
+    elapsed_seconds: float = 0.0
+    llm_calls: int = 0
+    llm_prompt_tokens: int = 0
+    llm_completion_tokens: int = 0
+    llm_total_tokens: int = 0
+    voucher_balance_ok: bool = True
+    skipped_virman_count: int = 0
+    skipped_booked_count: int = 0
+    skipped_reversal_count: int = 0
+    fallback_rate: float = 0.0
+    quality_alarm: bool = False

@@ -25,8 +25,53 @@ def test_qwen3_payload_sets_think_false() -> None:
     qwen_payload = build_chat_payload("qwen3:8b", "test prompt")
     assert qwen_payload["think"] is False
 
-    gemma_payload = build_chat_payload("gemma3:4b", "test prompt")
-    assert "think" not in gemma_payload
+    gemma_payload = build_chat_payload("gemma4:e4b", "test prompt")
+    assert gemma_payload["think"] is False
+
+
+def test_ollama_prefers_gemma4_and_sets_think_false() -> None:
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [{"name": "llama3:8b"}, {"name": "qwen3:4b"}, {"name": "gemma4:e4b"}]
+                },
+            )
+        if request.url.path == "/api/chat":
+            captured.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "account_code": "770.05.001",
+                                "confidence": 0.8,
+                                "reason": "Bulut hizmeti",
+                            }
+                        )
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = OllamaClient(client=http_client)
+        row = StatementRow(
+            row_index=1,
+            txn_date=date(2026, 12, 12),
+            description="Örnek Bulut",
+            amount=Decimal("-100.00"),
+            direction="out",
+        )
+        decision = client.suggest_account(row, [AccountInfo(code="770.05.001", name="Bulut Gider")])
+
+    assert client.model == "gemma4:e4b"
+    assert captured[0]["think"] is False
+    assert decision is not None and decision.account_code == "770.05.001"
 
 
 def test_ollama_auto_discovery_and_suggestion() -> None:

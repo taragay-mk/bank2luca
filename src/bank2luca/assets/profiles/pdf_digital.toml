@@ -1,0 +1,17 @@
+# Dijital (metin tabanlı) banka ekstresi PDF profili (pdfplumber koordinat tabanlı).
+name = "pdf_digital"
+description = "Metin tabanlı dijital banka ekstresi PDF profili (OCR kullanılmaz)."
+mode = "signed_amount"
+encoding = "utf-8-sig"
+delimiter = ";"
+skip_rows = 0
+date_formats = ["%d.%m.%Y", "%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"]
+default_currency = "TRY"
+bank_account_code = ""
+positive_is_inflow = true
+
+[columns]
+date = ["tarih"]
+description = ["aciklama"]
+amount = ["tutar"]
+balance = ["bakiye"]

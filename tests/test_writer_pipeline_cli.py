@@ -15,10 +15,11 @@ from bank2luca.luca_writer import (
     LUCA_HEADERS,
     MAX_ROWS_PER_SHEET,
     build_voucher_lines,
+    validate_voucher_balance,
     write_luca_workbook,
 )
 from bank2luca.memory import MemoryStore
-from bank2luca.models import MatchDecision, StatementRow
+from bank2luca.models import MatchDecision, StatementRow, VoucherLine
 from bank2luca.workspace import WorkspacePaths, load_profile
 
 
@@ -188,3 +189,176 @@ def test_cli_auto_detects_profile_and_respects_override(
         == 0
     )
     assert seen_profiles[-1] == "signed_amount"
+
+
+def test_cli_dry_run_auto_and_run_write_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    xml_path = tmp_path / "0000000000-202612-Y-000001.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+            xmlns:gl-cor="http://www.xbrl.org/int/gl/cor/2006-10-25">
+  <gl-cor:accountingEntries>
+    <gl-cor:entryHeader>
+      <gl-cor:entryNumber>1</gl-cor:entryNumber>
+      <gl-cor:enteredDate>2026-12-05</gl-cor:enteredDate>
+      <gl-cor:entryComment>Omega Danışmanlık Ödemesi</gl-cor:entryComment>
+      <gl-cor:entryDetail>
+        <gl-cor:account>
+          <gl-cor:accountMainID>320.05.001</gl-cor:accountMainID>
+          <gl-cor:accountMainDescription>Omega Danışmanlık</gl-cor:accountMainDescription>
+        </gl-cor:account>
+        <gl-cor:amount>1000.00</gl-cor:amount>
+        <gl-cor:debitCreditCode>D</gl-cor:debitCreditCode>
+      </gl-cor:entryDetail>
+      <gl-cor:entryDetail>
+        <gl-cor:account>
+          <gl-cor:accountMainID>102.01.001</gl-cor:accountMainID>
+          <gl-cor:accountMainDescription>Örnek Banka</gl-cor:accountMainDescription>
+        </gl-cor:account>
+        <gl-cor:amount>1000.00</gl-cor:amount>
+        <gl-cor:debitCreditCode>C</gl-cor:debitCreditCode>
+      </gl-cor:entryDetail>
+    </gl-cor:entryHeader>
+  </gl-cor:accountingEntries>
+</xbrli:xbrl>
+""",
+        encoding="utf-8",
+    )
+
+    chart_path = tmp_path / "mizan.xlsx"
+    cwb = Workbook()
+    cws = cwb.active
+    assert cws is not None
+    cws.append(["Hesap Kodu", "Hesap Adı"])
+    cws.append(["102.01.001", "Örnek Banka"])
+    cws.append(["770.02.005", "Banka Masraf ve Komisyon"])
+    cwb.save(chart_path)
+
+    stmt = tmp_path / "banka.csv"
+    stmt.write_text(
+        "\n".join(
+            [
+                "Tarih;Açıklama;Tutar",
+                "12.12.2026;EFT BSMV Ücreti;-15,00",
+                "13.12.2026;Omega Danışmanlık Ödemesi;-1.000,00",
+                "14.12.2026;Bilinmeyen Hareket;250,00",
+            ]
+        ),
+        encoding="utf-8-sig",
+    )
+
+    before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+
+    # 1) Üst seviye auto akışı --dry-run
+    exit_auto = main(["--bank-account", "102.01.001", "--no-llm", "--dry-run"])
+    out_auto = capsys.readouterr().out
+    assert exit_auto == 0
+    assert "DRY-RUN" in out_auto
+    assert "CACHE:1" in out_auto
+    assert "RULE:1" in out_auto
+    assert "FALLBACK:1" in out_auto
+    assert "Dry-run tamamlandı; diske hiçbir dosya yazılmadı." in out_auto
+
+    # 2) run alt komutu --dry-run
+    exit_run = main(
+        ["run", str(stmt), "-b", "102.01.001", "-c", str(chart_path), "--no-llm", "--dry-run"]
+    )
+    out_run = capsys.readouterr().out
+    assert exit_run == 0
+    assert "DRY-RUN" in out_run
+    assert "RULE:1" in out_run
+    assert "Dry-run tamamlandı; diske hiçbir dosya yazılmadı." in out_run
+
+    after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    assert after == before
+    assert not (tmp_path / ".bank2luca").exists()
+    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "output").exists()
+
+
+def test_fx_conversion_missing_rate_review_and_balance_check(tmp_path: Path) -> None:
+    dummy = MatchDecision(account_code="320.01.001", source="rule", confidence=0.9, reason="test")
+    eur_with_rate = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 12, 15),
+        description="EUR Ödeme Döviz Satış Kur: 40,50",
+        amount=Decimal("-100.00"),
+        direction="out",
+        currency="EUR",
+        exchange_rate=Decimal("40.50"),
+    )
+    eur_no_rate = StatementRow(
+        row_index=2,
+        txn_date=date(2026, 12, 16),
+        description="Kursuz USD Tahsilat",
+        amount=Decimal("200.00"),
+        direction="in",
+        currency="USD",
+        exchange_rate=None,
+    )
+
+    lines = build_voucher_lines(
+        [(eur_with_rate, dummy), (eur_no_rate, dummy)],
+        bank_account_code="102.01.001",
+    )
+    validate_voucher_balance(lines)
+    eur_bank, eur_counter, usd_bank, usd_counter = lines
+    assert eur_bank.credit == Decimal("4050.00")
+    assert eur_counter.debit == Decimal("4050.00")
+    assert eur_bank.fx_amount == Decimal("100.00")
+    assert usd_bank.debit == Decimal("0.00")
+    assert usd_counter.credit == Decimal("0.00")
+    assert usd_bank.fx_amount == Decimal("200.00")
+
+    # Dengesiz fiş doğrulaması ValueError fırlatmalı
+    imbalanced = [
+        VoucherLine(
+            voucher_no="BNK-1",
+            voucher_date=date(2026, 12, 1),
+            voucher_description="Test",
+            account_code="102.01.001",
+            document_no="1",
+            document_date=date(2026, 12, 1),
+            line_description="Test",
+            debit=Decimal("100.00"),
+            credit=Decimal("0.00"),
+        ),
+        VoucherLine(
+            voucher_no="BNK-1",
+            voucher_date=date(2026, 12, 1),
+            voucher_description="Test",
+            account_code="320.01.001",
+            document_no="1",
+            document_date=date(2026, 12, 1),
+            line_description="Test",
+            debit=Decimal("0.00"),
+            credit=Decimal("99.99"),
+        ),
+    ]
+    with pytest.raises(ValueError, match="dengesiz"):
+        validate_voucher_balance(imbalanced)
+
+    # Pipeline içinde kursuz döviz satırı review_required=True işaretlenmeli
+    stmt = tmp_path / "doviz.csv"
+    stmt.write_text(
+        "Tarih;Açıklama;Tutar;Para Birimi\n16.12.2026;EFT BSMV Ücreti;-10,00;EUR\n",
+        encoding="utf-8-sig",
+    )
+    ws_paths = WorkspacePaths.from_root(tmp_path)
+    result = pipeline_mod.run_statement_pipeline(
+        statement_path=stmt,
+        profile=load_profile("signed_amount", workspace=ws_paths),
+        workspace=ws_paths,
+        bank_account_code="102.01.001",
+    )
+    assert result.review_count == 1
+    rev_wb = load_workbook(result.review_report_path)
+    rev_ws = rev_wb["Inceleme_Raporu"]
+    assert rev_ws.cell(row=2, column=12).value == "EVET"
+    assert "Döviz kuru eksik — TL çevrimi yapılamadı" in str(rev_ws.cell(row=2, column=13).value)

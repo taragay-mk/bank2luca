@@ -14,7 +14,36 @@ from urllib.parse import urlparse
 
 import httpx
 
+from bank2luca.bank_registry import lookup_bank_by_code
+from bank2luca.chart import is_closed_account
 from bank2luca.models import AccountInfo, MatchDecision, StatementRow
+
+_PROMPT_BANK_CODES = ("0067", "0064", "0062", "0015", "0010", "0012", "0046", "0111", "0134")
+_PROMPT_BANK_EXAMPLES = ", ".join(
+    info.name for code in _PROMPT_BANK_CODES if (info := lookup_bank_by_code(code)) is not None
+)
+
+DEFAULT_SYSTEM_PROMPT = (
+    "Türk muhasebe standartlarına (TDHP) göre banka hareketine uygun tek bir karşı hesap kodu seç. "
+    "KURALLAR:\n"
+    f"1. Açıklamadaki banka adları ({_PROMPT_BANK_EXAMPLES} vb.) transferin yapıldığı/döndüğü "
+    "bankayı belirtir; kredi borcu (300/400) anlamına gelmez!\n"
+    "2. '... giden işlemin iadesi / <BANKA>' satırları kredi değil, gönderilen kişi/cari "
+    "(335.* veya ilgili cari) iadesidir.\n"
+    "3. 'ÜCRETİ', 'BSMV', 'TAAHHÜDE UYMAMA ÜCRETİ' banka masrafıdır, personel brüt ücret "
+    "gideri değildir; maaş ödemeleri 770 değil 335.* hesabına gider.\n"
+    "4. Yön uyumu (GİRİŞ -> gelir/alacak/iade, ÇIKIŞ -> gider/borç/ödeme) ve döviz uyumu "
+    "(dövizli hesapta TRY cari seçme) zorunludur.\n"
+    "5. 'DÖVİZ ALIŞ/SATIŞ', 'EFEKTİF', 'KAMBİYO', 'ARBİTRAJ' işlemleri bankalar arası 102.* "
+    "transferidir; asla 600.* mal satışı, 120.*/320.* cari veya stopaj değildir.\n"
+    "6. EFT/havale/FAST/banka/mektup masrafları asla 180.*, 120.*, 320.*, 600.* veya personel "
+    "770.* değildir; 'TERS İŞLEM' / 'İPTAL' satırları asla 649.* gelir hesabı değildir.\n"
+    "7. Başka bir bankanın adını taşıyan hesap kodunu (ör. QNB/VakıfBank ekstresinde Akbank "
+    "hesabı) asla önerme.\n"
+    "8. Birebir kişi ad-soyadı veya firma unvanı eşleşmiyorsa tahmini cari seçme; "
+    "yalnızca ilk ad veya sadece soyad tutması yetmez, account_code değerini null döndür.\n"
+    "Yalnızca geçerli JSON nesnesi döndür."
+)
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -165,16 +194,11 @@ def ensure_ollama_ready(
     )
 
 
-def is_qwen3_model(model_name: str) -> bool:
-    """Model adının `qwen3` ailesine ait olup olmadığını kontrol eder."""
-    return "qwen3" in model_name.lower()
-
-
 def select_preferred_model(available_models: Sequence[str]) -> str | None:
-    """`/api/tags` yanıtından en uygun yerel modeli seçer."""
+    """`/api/tags` yanıtından öncelik sırasına göre en uygun yerel modeli seçer."""
     if not available_models:
         return None
-    preferences = ("qwen3", "gemma", "llama3", "mistral", "qwen2")
+    preferences = ("gemma4", "qwen2.5", "qwen3", "phi4-mini", "llama3")
     for prefix in preferences:
         for name in available_models:
             if prefix in name.lower():
@@ -185,15 +209,29 @@ def select_preferred_model(available_models: Sequence[str]) -> str | None:
 select_best_model = select_preferred_model
 
 
+def build_system_prompt(own_company_name: str = "") -> str:
+    """Aktif şirket unvanını içeren genel TDHP sistem promptunu oluşturur."""
+    company_rule = ""
+    if own_company_name.strip():
+        company_rule = (
+            f"0. Bizim şirketimiz '{own_company_name.strip()}'dir. Açıklamadaki gönderici/alıcı "
+            "bizim şirketimizse bu işlem şirket içi virmandır (102.*), asla başka bir 120.*/320.* "
+            "cariye eşlenemez. Doğrudan eşleşme yoksa benzer sektör/kelimeyle (ör. Lojistik, "
+            "Ticaret) asla rastgele cari uydurma; account_code değerini null döndür.\n"
+        )
+    return f"{company_rule}{DEFAULT_SYSTEM_PROMPT}"
+
+
 def build_chat_payload(
     model: str,
     prompt: str,
-    system_prompt: str = "Yalnızca geçerli JSON nesnesi döndür.",
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT,
 ) -> dict[str, Any]:
-    """Ollama `/api/chat` istek gövdesini oluşturur; `qwen3` için `think: false` ekler."""
-    payload: dict[str, Any] = {
+    """Ollama `/api/chat` gövdesini oluşturur (`think: false`, JSON format, `temperature=0.0`)."""
+    return {
         "model": model,
         "stream": False,
+        "think": False,
         "format": "json",
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -201,9 +239,6 @@ def build_chat_payload(
         ],
         "options": {"temperature": 0.0},
     }
-    if is_qwen3_model(model):
-        payload["think"] = False
-    return payload
 
 
 def parse_llm_json_response(raw_text: str) -> dict[str, Any] | None:
@@ -235,14 +270,31 @@ class OllamaClient:
         timeout: float = 20.0,
         failure_threshold: int = 2,
         client: httpx.Client | None = None,
+        own_company_name: str = "",
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
         self.failure_threshold = max(1, failure_threshold)
         self._client = client
+        self.own_company_name = own_company_name
         self._consecutive_failures = 0
         self._circuit_open = False
+        self.warning = ""
+        self.llm_calls = 0
+        self.llm_prompt_tokens = 0
+        self.llm_completion_tokens = 0
+
+    @property
+    def llm_total_tokens(self) -> int:
+        """Toplam lokal token (prompt + completion)."""
+        return self.llm_prompt_tokens + self.llm_completion_tokens
+
+    def reset_stats(self) -> None:
+        """Dosya bazlı LLM çağrı ve token sayaçlarını sıfırlar."""
+        self.llm_calls = 0
+        self.llm_prompt_tokens = 0
+        self.llm_completion_tokens = 0
 
     @property
     def circuit_open(self) -> bool:
@@ -258,15 +310,20 @@ class OllamaClient:
         self._consecutive_failures = 0
         self._circuit_open = False
 
-    def _record_failure(self) -> None:
+    def _record_failure(self, detail: str = "") -> None:
         self._consecutive_failures += 1
         if self._consecutive_failures >= self.failure_threshold:
             self._circuit_open = True
+            suffix = f" ({detail})" if detail else ""
+            self.warning = (
+                f"Ollama devre kesici açıldı{suffix}; kalan satırlar deterministik işlenecek."
+            )
 
     def reset_circuit(self) -> None:
         """Circuit-breaker durumunu sıfırlar."""
         self._consecutive_failures = 0
         self._circuit_open = False
+        self.warning = ""
 
     def discover_model(self) -> str | None:
         """Ollama `/api/tags` uç noktasından yüklü modelleri keşfeder."""
@@ -290,9 +347,14 @@ class OllamaClient:
             if chosen:
                 self.model = chosen
                 self._record_success()
+            else:
+                self.warning = NO_MODEL_WARNING
             return chosen
+        except httpx.TimeoutException:
+            self._record_failure("zaman aşımı")
+            return None
         except (httpx.HTTPError, ValueError, KeyError):
-            self._record_failure()
+            self._record_failure("bağlantı hatası")
             return None
         finally:
             if owns_client:
@@ -310,9 +372,32 @@ class OllamaClient:
         if not model:
             return None
 
-        allowed_codes = {acc.code: acc.name for acc in candidates}
-        prompt = _build_suggestion_prompt(row, candidates)
-        payload = build_chat_payload(model=model, prompt=prompt)
+        cand_codes = {acc.code.strip() for acc in candidates}
+        allowed_codes = {
+            acc.code: acc.name
+            for acc in candidates
+            if not is_closed_account(acc.name)
+            and not any(
+                other != acc.code
+                and (
+                    other.startswith(f"{acc.code}.")
+                    or other.startswith(f"{acc.code}-")
+                    or other.startswith(f"{acc.code}/")
+                )
+                for other in cand_codes
+            )
+        }
+        if not allowed_codes:
+            return None
+        prompt = _build_suggestion_prompt(
+            row,
+            [acc for acc in candidates if acc.code in allowed_codes],
+        )
+        payload = build_chat_payload(
+            model=model,
+            prompt=prompt,
+            system_prompt=build_system_prompt(self.own_company_name),
+        )
 
         owns_client = self._client is None
         client = self._get_client()
@@ -320,11 +405,17 @@ class OllamaClient:
             response = client.post(f"{self.base_url}/api/chat", json=payload)
             response.raise_for_status()
             data = response.json()
+            self.llm_calls += 1
+            self.llm_prompt_tokens += int(data.get("prompt_eval_count") or 0)
+            self.llm_completion_tokens += int(data.get("eval_count") or 0)
             content = str(data.get("message", {}).get("content", ""))
             parsed = parse_llm_json_response(content)
             self._record_success()
+        except httpx.TimeoutException:
+            self._record_failure("zaman aşımı")
+            return None
         except (httpx.HTTPError, ValueError, KeyError):
-            self._record_failure()
+            self._record_failure("bağlantı hatası")
             return None
         finally:
             if owns_client:
@@ -354,8 +445,13 @@ def _decision_from_payload(
 ) -> MatchDecision | None:
     if not parsed:
         return None
-    code = str(parsed.get("account_code", "")).strip()
-    if code not in allowed_codes:
+    raw_code = parsed.get("account_code")
+    if raw_code is None:
+        return None
+    code = str(raw_code).strip()
+    if not code or code not in allowed_codes:
+        return None
+    if is_closed_account(allowed_codes[code]):
         return None
     try:
         raw_conf = float(parsed.get("confidence", 0.5))

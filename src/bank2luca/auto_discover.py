@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import io
+import shutil
+import subprocess
+import sys
 import zipfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bank2luca.journal_learner import is_yevmiye_xml_member
+from bank2luca.journal_learner import is_yevmiye_xml_member, parse_luca_voucher_banner
+from bank2luca.pdf_reader import SCANNED_PDF_WARNING, is_text_based_pdf
 from bank2luca.tabular import detect_csv_delimiter, normalize_header, read_tabular_rows
 
 IGNORED_DIRS = frozenset(
@@ -28,7 +32,14 @@ IGNORED_DIRS = frozenset(
     }
 )
 SUPPORTED_EXTENSIONS = frozenset({".csv", ".xlsx", ".xlsm", ".xml", ".zip"})
-OUTPUT_MARKERS = ("_luca", "luca_fis", "inceleme_raporu", "review_report", "bank2luca_")
+OUTPUT_MARKERS = (
+    "_luca",
+    "_inceleme",
+    "luca_fis",
+    "inceleme_raporu",
+    "review_report",
+    "bank2luca_",
+)
 
 STATEMENT_DATE_TOKENS = ("tarih", "date", "valor", "hareket tarih", "islem tarihi")
 STATEMENT_DESC_TOKENS = ("aciklama", "ac klama", "detay", "description", "fis aciklama", "etiket")
@@ -52,8 +63,10 @@ class DiscoveredFiles:
     charts: list[Path] = field(default_factory=list)
     journals_xml: list[Path] = field(default_factory=list)
     journals_xlsx: list[Path] = field(default_factory=list)
+    muavins: list[Path] = field(default_factory=list)
     edefter_zips: tuple[Path, ...] = ()
     unknown: list[Path] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
     @property
     def journal_files(self) -> list[Path]:
@@ -64,41 +77,143 @@ class DiscoveredFiles:
 def _should_skip_file(path: Path) -> bool:
     if path.name.startswith(".") or path.name.startswith("~$"):
         return True
+    if path.name.lower().startswith("converted_to_xlsx_"):
+        return True
     low_name = path.stem.lower()
     return any(marker in low_name for marker in OUTPUT_MARKERS)
+
+
+def convert_xls_files(
+    root: Path,
+    *,
+    max_depth: int = 3,
+    dry_run: bool = False,
+) -> tuple[list[Path], list[str]]:
+    """Linux'ta LibreOffice varsa `.xls` dosyalarını `.xlsx`'e çevirip arşivler."""
+    converted: list[Path] = []
+    notes: list[str] = []
+    resolved = root.resolve()
+    if not resolved.is_dir():
+        return converted, notes
+
+    xls_files = _find_xls_files(resolved, max_depth=max_depth)
+    if not xls_files:
+        return converted, notes
+
+    is_linux = sys.platform.startswith("linux")
+    soffice = (shutil.which("libreoffice") or shutil.which("soffice")) if is_linux else None
+    if not soffice:
+        notes.append(
+            "LibreOffice bulunamadı / Windows ortamı: .xls dosyasını .xlsx olarak kaydedin"
+        )
+        return converted, notes
+
+    for xls_path in xls_files:
+        if dry_run:
+            notes.append(
+                "[DRY-RUN] .xls bulundu — normal çalıştırmada LibreOffice ile .xlsx'e "
+                f"dönüştürülecek ({xls_path.name})"
+            )
+            continue
+        out_path = _run_libreoffice_convert(soffice, xls_path)
+        if out_path is not None:
+            converted.append(out_path)
+            notes.append(f".xls dönüştürüldü: {xls_path.name} -> {out_path.name}")
+    return converted, notes
+
+
+def _find_xls_files(root: Path, *, max_depth: int) -> list[Path]:
+    found: list[Path] = []
+    iterator = root.iterdir() if max_depth <= 0 else root.rglob("*")
+    for entry in iterator:
+        if not entry.is_file() or entry.suffix.lower() != ".xls":
+            continue
+        if _should_skip_file(entry):
+            continue
+        if max_depth > 0:
+            parent_parts = entry.relative_to(root).parts[:-1]
+            if len(parent_parts) > max_depth or any(_should_skip_dir_part(p) for p in parent_parts):
+                continue
+        found.append(entry)
+    return sorted(found)
+
+
+def _run_libreoffice_convert(soffice: str, xls_path: Path) -> Path | None:
+    subprocess.run(
+        [
+            soffice,
+            "--headless",
+            "--convert-to",
+            "xlsx",
+            "--outdir",
+            str(xls_path.parent),
+            str(xls_path),
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    out_xlsx = xls_path.with_suffix(".xlsx")
+    if not out_xlsx.is_file():
+        return None
+    archived = xls_path.with_name(f"Converted_to_xlsx_{xls_path.name}")
+    xls_path.rename(archived)
+    return out_xlsx
 
 
 def _should_skip_dir_part(part: str) -> bool:
     return part.startswith(".") or part in IGNORED_DIRS
 
 
-def _header_blob(path: Path, max_rows: int = 25) -> str:
+def _inspect_tabular_rows(path: Path, max_rows: int = 30) -> tuple[str, str, bool]:
     try:
         rows = read_tabular_rows(path)
-    except Exception:
-        return ""
-    return " ".join(
-        normalize_header(cell) for row in rows[:max_rows] for cell in row if cell is not None
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError):
+        return "", "", False
+    head_rows = rows[:max_rows]
+    banner_blob = " ".join(
+        normalize_header(cell) for row in head_rows[:10] for cell in row if cell is not None
     )
+    has_voucher_banner = any(parse_luca_voucher_banner(row) is not None for row in rows[:60])
+    header_blob = " ".join(
+        normalize_header(cell) for row in head_rows for cell in row if cell is not None
+    )
+    return header_blob, banner_blob, has_voucher_banner
+
+
+def _header_blob(path: Path, max_rows: int = 30) -> str:
+    header_blob, _, _ = _inspect_tabular_rows(path, max_rows=max_rows)
+    return header_blob
 
 
 def _classify_tabular_file(path: Path) -> str:
-    header_blob = _header_blob(path)
+    header_blob, banner_blob, has_voucher_banner = _inspect_tabular_rows(path, max_rows=30)
     if not header_blob:
         return "unknown"
 
+    stem_low = path.stem.lower()
     has_date = any(tok in header_blob for tok in STATEMENT_DATE_TOKENS)
     has_desc = any(tok in header_blob for tok in STATEMENT_DESC_TOKENS)
     has_code = "hesap kodu" in header_blob
+    has_name = "hesap adi" in header_blob
     has_entry_no = any(tok in header_blob for tok in ("fis no", "yevmiye no", "madde no"))
     has_debit_credit = "borc" in header_blob and "alacak" in header_blob
     has_amount = any(tok in header_blob for tok in STATEMENT_AMOUNT_TOKENS)
 
-    if has_code and (has_entry_no or ("yevmiye" in path.stem.lower() and has_debit_credit)):
+    if has_code and (
+        has_entry_no
+        or has_voucher_banner
+        or "yevmiye defteri" in banner_blob
+        or ("yevmiye" in stem_low and has_debit_credit)
+    ):
         return "journal_xlsx"
-    if has_code and not has_date:
+    if ("muavin" in stem_low or "muavin" in banner_blob) and (
+        has_debit_credit or has_code or has_date
+    ):
+        return "muavin_xlsx"
+    if has_code and (has_name or "mizan" in banner_blob or "mizan" in stem_low):
         return "chart"
-    if "hesap plani" in path.stem.lower() or "hesap_plani" in path.stem.lower():
+    if "hesap plani" in stem_low or "hesap_plani" in stem_low:
         return "chart"
     if has_date and (has_debit_credit or has_amount or has_desc):
         return "statement"
@@ -197,8 +312,46 @@ def discover_directory(root: Path, *, max_depth: int = 3) -> DiscoveredFiles:
                 found_zips.append(path)
         else:
             _append_tabular_classification(result, path)
+    _discover_digital_pdfs(resolved, max_depth=max_depth, result=result)
     result.edefter_zips = tuple(found_zips)
     return result
+
+
+def _discover_digital_pdfs(root: Path, *, max_depth: int, result: DiscoveredFiles) -> None:
+    akbank_note = "Akbank PDF atlandı — komisyon (KS:) kırılımı için CSV kullanın"
+    existing_tabular_by_dir: dict[Path, list[Path]] = {}
+    for stmt in result.statements:
+        existing_tabular_by_dir.setdefault(stmt.parent, []).append(stmt)
+
+    entries = root.iterdir() if max_depth <= 0 else root.rglob("*")
+    for entry in sorted(entries):
+        if not entry.is_file() or entry.suffix.lower() != ".pdf":
+            continue
+        if _should_skip_file(entry):
+            continue
+        if max_depth > 0:
+            parent_parts = entry.relative_to(root).parts[:-1]
+            if len(parent_parts) > max_depth or any(_should_skip_dir_part(p) for p in parent_parts):
+                continue
+        if "akbank" in entry.stem.lower():
+            if akbank_note not in result.notes:
+                result.notes.append(akbank_note)
+            continue
+        siblings = existing_tabular_by_dir.get(entry.parent, [])
+        if any(_pdf_covered_by_tabular(entry, sib) for sib in siblings):
+            result.notes.append(f"PDF atlandı (XLSX/CSV öncelikli): {entry.name}")
+            continue
+        if not is_text_based_pdf(entry):
+            if SCANNED_PDF_WARNING not in result.notes:
+                result.notes.append(SCANNED_PDF_WARNING)
+            continue
+        result.statements.append(entry)
+
+
+def _pdf_covered_by_tabular(pdf_path: Path, tabular_path: Path) -> bool:
+    pdf_stem = normalize_header(pdf_path.stem)
+    tab_stem = normalize_header(tabular_path.stem)
+    return bool(pdf_stem and pdf_stem == tab_stem)
 
 
 def _append_tabular_classification(result: DiscoveredFiles, path: Path) -> None:
@@ -209,6 +362,8 @@ def _append_tabular_classification(result: DiscoveredFiles, path: Path) -> None:
         result.charts.append(path)
     elif kind == "journal_xlsx":
         result.journals_xlsx.append(path)
+    elif kind == "muavin_xlsx":
+        result.muavins.append(path)
     else:
         result.unknown.append(path)
 
@@ -248,6 +403,8 @@ def _detect_xlsx_bank_profile(header_blob: str) -> str | None:
 
 def detect_statement_profile(path: Path) -> str:
     """Ekstre başlık imzalarına göre banka profilini veya genel profili algılar."""
+    if path.suffix.lower() == ".pdf":
+        return "pdf_digital"
     header_blob = _header_blob(path)
     if not header_blob:
         return "standard"

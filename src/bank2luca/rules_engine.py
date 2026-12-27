@@ -9,9 +9,52 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from bank2luca.accounting_rules import (
+    extract_akpos_ks_amount,
+    extract_tcmb_bank_token,
+    find_unique_leaf,
+    is_akpos_row,
+    is_bank_fee_description,
+    is_bank_refund_description,
+    is_fee_reversal_description,
+    is_forbidden_personnel_770,
+    is_fx_deal_description,
+    is_loan_installment_or_penalty_description,
+    is_masked_card_payment_description,
+    is_self_company_virman_text,
+    match_generic_accounting_rule,
+    match_self_company_virman,
+    parse_ks_amount,
+    pick_comm_770_from_chart,
+    pick_pos_108_from_chart,
+    resolve_akpos_accounts,
+)
 from bank2luca.assets import load_default_rules_data
-from bank2luca.models import MatchDecision, Rule, StatementRow
+from bank2luca.chart import ChartOfAccounts
+from bank2luca.models import UNMATCHED_FALLBACK_CODE, MatchDecision, Rule, StatementRow
 from bank2luca.tabular import fold_turkish, parse_turkish_decimal
+
+__all__ = [
+    "RulesEngine",
+    "extract_akpos_ks_amount",
+    "extract_tcmb_bank_token",
+    "is_akpos_row",
+    "is_bank_fee_description",
+    "is_bank_refund_description",
+    "is_fee_reversal_description",
+    "is_forbidden_personnel_770",
+    "is_fx_deal_description",
+    "is_loan_installment_or_penalty_description",
+    "is_masked_card_payment_description",
+    "is_self_company_virman_text",
+    "load_effective_rules",
+    "load_rules_file",
+    "load_rules_from_data",
+    "match_generic_accounting_rule",
+    "match_self_company_virman",
+    "parse_ks_amount",
+    "resolve_akpos_accounts",
+]
 
 
 def _parse_rule(raw: dict[str, Any], index: int) -> Rule:
@@ -19,8 +62,10 @@ def _parse_rule(raw: dict[str, Any], index: int) -> Rule:
     name = str(raw.get("name") or rule_id).strip()
     priority = int(raw.get("priority", 100))
     account_code = str(raw.get("account_code", "")).strip()
-    if not account_code:
-        raise ValueError(f"Kuralda account_code boş olamaz: {rule_id!r}")
+    account_prefix = str(raw.get("account_prefix", "")).strip()
+    role = str(raw.get("role", "")).strip()
+    if not account_code and not account_prefix:
+        raise ValueError(f"Kuralda account_code veya account_prefix zorunludur: {rule_id!r}")
 
     direction_raw = str(raw.get("direction", "any")).strip().lower()
     direction = direction_raw if direction_raw in ("in", "out", "any") else "any"
@@ -32,6 +77,8 @@ def _parse_rule(raw: dict[str, Any], index: int) -> Rule:
         name=name,
         priority=priority,
         account_code=account_code,
+        account_prefix=account_prefix,
+        role=role,
         direction=direction,  # type: ignore[arg-type]
         keywords=keywords,
         regex=str(raw.get("regex", "")).strip(),
@@ -89,6 +136,28 @@ def _rule_matches_text(folded_text: str, raw_text: str, rule: Rule) -> bool:
     return False
 
 
+def _resolve_rule_account(
+    rule: Rule,
+    chart: ChartOfAccounts | None,
+) -> tuple[str, str, bool]:
+    """Kural için sabit kodu veya mizan üzerinden güvenli rol tabanlı açık hesabı döndürür."""
+    if rule.account_code:
+        acc_name = chart.name_of(rule.account_code) if chart is not None else ""
+        return rule.account_code, acc_name, True
+    if chart is None or len(chart) == 0 or not rule.account_prefix:
+        return UNMATCHED_FALLBACK_CODE, "", False
+    if rule.role == "bank_fee" and rule.account_prefix == "770":
+        code = pick_comm_770_from_chart(chart)
+        return (code, chart.name_of(code), True) if code else (UNMATCHED_FALLBACK_CODE, "", False)
+    if rule.role == "pos" and rule.account_prefix == "108":
+        code = pick_pos_108_from_chart(chart)
+        return (code, chart.name_of(code), True) if code else (UNMATCHED_FALLBACK_CODE, "", False)
+    leaf = find_unique_leaf(chart, rule.account_prefix, lambda _a: True)
+    if leaf is not None:
+        return leaf.code, leaf.name, True
+    return UNMATCHED_FALLBACK_CODE, "", False
+
+
 class RulesEngine:
     """Banka hareketlerini öncelikli kural listesine göre sınıflandırır."""
 
@@ -100,7 +169,11 @@ class RulesEngine:
         """Gömülü ve opsiyonel yerel kurallarla motor oluşturur."""
         return cls(load_effective_rules(local_rules_path))
 
-    def match(self, row: StatementRow) -> MatchDecision | None:
+    def match(
+        self,
+        row: StatementRow,
+        chart: ChartOfAccounts | None = None,
+    ) -> MatchDecision | None:
         """İlk eşleşen kuralı `MatchDecision` olarak döndürür; yoksa `None`."""
         raw_text = f"{row.counterparty} {row.description} {row.sanitized_description}".strip()
         folded = fold_turkish(raw_text)
@@ -111,13 +184,31 @@ class RulesEngine:
                 continue
             if not _amount_in_range(abs_amount, rule):
                 continue
-            if _rule_matches_text(folded, raw_text, rule):
+            if not _rule_matches_text(folded, raw_text, rule):
+                continue
+            code, acc_name, resolved = _resolve_rule_account(rule, chart)
+            if resolved:
                 return MatchDecision(
-                    account_code=rule.account_code,
+                    account_code=code,
+                    account_name=acc_name,
                     source="rule",
                     confidence=rule.confidence,
                     reason=f"Kural eşleşti: {rule.name}",
                     review_required=rule.review_required,
                     rule_id=rule.rule_id,
                 )
+            if rule.role == "virman":
+                # Virman karşı 102.* kesin çözülemiyorsa tembel 999.99.999 mesajı üretme.
+                continue
+            return MatchDecision(
+                account_code=UNMATCHED_FALLBACK_CODE,
+                source="unmatched",
+                confidence=0.0,
+                reason=(
+                    f"Kural eşleşti ({rule.name}) ancak uygun "
+                    f"{rule.account_prefix}.* alt hesabı bulunamadı"
+                ),
+                review_required=True,
+                rule_id=rule.rule_id,
+            )
         return None

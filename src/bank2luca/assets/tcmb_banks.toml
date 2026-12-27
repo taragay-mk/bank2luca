@@ -1,0 +1,422 @@
+# 2026 TCMB Ödeme Sistemleri Katılımcıları (70 banka)
+# Kaynak: TCMB EFT/FAST katılımcı listesi (4 haneli banka kodu)
+
+[[banks]]
+code = "0001"
+key = "tcmb"
+name = "Türkiye Cumhuriyet Merkez Bankası"
+aliases = ["tcmb", "merkez bankasi", "turkiye cumhuriyet merkez bankasi"]
+
+[[banks]]
+code = "0004"
+key = "illerbank"
+name = "İller Bankası A.Ş."
+aliases = ["iller bankasi", "ilbank"]
+
+[[banks]]
+code = "0010"
+key = "ziraat"
+name = "T.C. Ziraat Bankası A.Ş."
+aliases = ["ziraat bankasi", "ziraat bank", "ziraat"]
+
+[[banks]]
+code = "0012"
+key = "halkbank"
+name = "Türkiye Halk Bankası A.Ş."
+aliases = ["halk bankasi", "halk bank", "halkbank"]
+
+[[banks]]
+code = "0014"
+key = "tskb"
+name = "Türkiye Sınai Kalkınma Bankası A.Ş."
+aliases = ["tskb", "sinai kalkinma bankasi"]
+
+[[banks]]
+code = "0015"
+key = "vakifbank"
+name = "Türkiye Vakıflar Bankası T.A.O."
+aliases = ["turkiye vakiflar bankasi", "vakiflar bankasi", "vakif bank", "vakifbank", "vakif", "vb"]
+
+[[banks]]
+code = "0016"
+key = "eximbank"
+name = "Türk Eximbank"
+aliases = ["turk eximbank", "eximbank", "turkiye ihracat kredi bankasi"]
+
+[[banks]]
+code = "0017"
+key = "kalkinma"
+name = "Türkiye Kalkınma ve Yatırım Bankası A.Ş."
+aliases = ["kalkinma ve yatirim bankasi", "kalkinma bankasi"]
+
+[[banks]]
+code = "0029"
+key = "birlesikfon"
+name = "Birleşik Fon Bankası A.Ş."
+aliases = ["birlesik fon bankasi", "birlesik fon"]
+
+[[banks]]
+code = "0032"
+key = "teb"
+name = "Türk Ekonomi Bankası A.Ş."
+aliases = ["turk ekonomi bankasi", "teb"]
+
+[[banks]]
+code = "0046"
+key = "akbank"
+name = "Akbank T.A.Ş."
+aliases = ["akbank", "akpos"]
+
+[[banks]]
+code = "0059"
+key = "sekerbank"
+name = "Şekerbank T.A.Ş."
+aliases = ["sekerbank", "seker bank"]
+
+[[banks]]
+code = "0060"
+key = "turkticaret"
+name = "Türk Ticaret Bankası A.Ş."
+aliases = ["turk ticaret bankasi"]
+
+[[banks]]
+code = "0062"
+key = "garanti"
+name = "Türkiye Garanti Bankası A.Ş."
+aliases = ["turkiye garanti bankasi", "garanti bbva", "garanti bankasi", "garanti", "garan", "bbva"]
+
+[[banks]]
+code = "0064"
+key = "isbank"
+name = "Türkiye İş Bankası A.Ş."
+aliases = ["turkiye is bankasi", "turkiye is", "is bankasi", "is bank", "isbank"]
+
+[[banks]]
+code = "0067"
+key = "yapikredi"
+name = "Yapı ve Kredi Bankası A.Ş."
+aliases = ["yapi ve kredi bankasi", "yapi ve kredi", "yapi ve kred", "yapi kredi", "yapikredi", "ykb"]
+
+[[banks]]
+code = "0091"
+key = "arapturk"
+name = "Arap Türk Bankası A.Ş."
+aliases = ["arap turk bankasi", "arap turk", "atbank"]
+
+[[banks]]
+code = "0092"
+key = "citibank"
+name = "Citibank A.Ş."
+aliases = ["citibank", "citi bank"]
+
+[[banks]]
+code = "0096"
+key = "freedombank"
+name = "Freedom Bank"
+aliases = ["freedom bank", "freedombank"]
+
+[[banks]]
+code = "0098"
+key = "jpmorgan"
+name = "JPMorgan Chase Bank N.A."
+aliases = ["jpmorgan chase", "jpmorgan", "jp morgan"]
+
+[[banks]]
+code = "0099"
+key = "ing"
+name = "ING Bank A.Ş."
+aliases = ["ing bank", "ing"]
+
+[[banks]]
+code = "0103"
+key = "fibabanka"
+name = "Fibabanka A.Ş."
+aliases = ["fibabanka", "fiba bank"]
+
+[[banks]]
+code = "0108"
+key = "turkland"
+name = "Turkland Bank A.Ş."
+aliases = ["turkland bank", "turkland", "t bank"]
+
+[[banks]]
+code = "0109"
+key = "icbc"
+name = "ICBC Turkey Bank A.Ş."
+aliases = ["icbc turkey", "icbc"]
+
+[[banks]]
+code = "0111"
+key = "qnb"
+name = "QNB Finansbank A.Ş."
+aliases = ["qnb finansbank", "qnb bank", "finansbank", "qnb"]
+
+[[banks]]
+code = "0115"
+key = "deutsche"
+name = "Deutsche Bank A.Ş."
+aliases = ["deutsche bank"]
+
+[[banks]]
+code = "0116"
+key = "pasha"
+name = "Pasha Yatırım Bankası A.Ş."
+aliases = ["pasha yatirim bankasi", "pasha yatirim", "pashabank"]
+
+[[banks]]
+code = "0121"
+key = "standardchartered"
+name = "Standard Chartered Yatırım Bankası Türk A.Ş."
+aliases = ["standard chartered"]
+
+[[banks]]
+code = "0122"
+key = "societegenerale"
+name = "Societe Generale S.A."
+aliases = ["societe generale"]
+
+[[banks]]
+code = "0123"
+key = "hsbc"
+name = "HSBC Bank A.Ş."
+aliases = ["hsbc bank", "hsbc"]
+
+[[banks]]
+code = "0124"
+key = "alternatifbank"
+name = "Alternatifbank A.Ş."
+aliases = ["alternatifbank", "alternatif bank", "abank"]
+
+[[banks]]
+code = "0125"
+key = "burgan"
+name = "Burgan Bank A.Ş."
+aliases = ["burgan bank", "burgan"]
+
+[[banks]]
+code = "0129"
+key = "bankofamerica"
+name = "Bank of America Yatırım Bank A.Ş."
+aliases = ["bank of america", "bofa"]
+
+[[banks]]
+code = "0132"
+key = "takasbank"
+name = "İstanbul Takas ve Saklama Bankası A.Ş."
+aliases = ["takasbank", "istanbul takas ve saklama bankasi"]
+
+[[banks]]
+code = "0134"
+key = "denizbank"
+name = "DenizBank A.Ş."
+aliases = ["denizbank", "deniz bank"]
+
+[[banks]]
+code = "0135"
+key = "anadolubank"
+name = "Anadolubank A.Ş."
+aliases = ["anadolubank", "anadolu bank"]
+
+[[banks]]
+code = "0137"
+key = "hepsibank"
+name = "Hepsi Bank"
+aliases = ["hepsi bank", "hepsibank"]
+
+[[banks]]
+code = "0138"
+key = "dileryatirim"
+name = "Diler Yatırım Bankası A.Ş."
+aliases = ["diler yatirim bankasi", "diler yatirim"]
+
+[[banks]]
+code = "0139"
+key = "gsdyatirim"
+name = "GSD Yatırım Bankası A.Ş."
+aliases = ["gsd yatirim bankasi", "gsd yatirim"]
+
+[[banks]]
+code = "0141"
+key = "nurol"
+name = "Nurol Yatırım Bankası A.Ş."
+aliases = ["nurol yatirim bankasi", "nurol yatirim", "nurolbank"]
+
+[[banks]]
+code = "0142"
+key = "bankpozitif"
+name = "BankPozitif Kredi ve Kalkınma Bankası A.Ş."
+aliases = ["bankpozitif", "bank pozitif"]
+
+[[banks]]
+code = "0143"
+key = "aktifyatirim"
+name = "Aktif Yatırım Bankası A.Ş."
+aliases = ["aktif yatirim bankasi", "aktif yatirim", "aktifbank"]
+
+[[banks]]
+code = "0146"
+key = "odeabank"
+name = "Odea Bank A.Ş."
+aliases = ["odea bank", "odeabank"]
+
+[[banks]]
+code = "0147"
+key = "mufg"
+name = "MUFG Bank Turkey A.Ş."
+aliases = ["mufg bank turkey", "mufg bank", "mufg"]
+
+[[banks]]
+code = "0148"
+key = "intesasanpaolo"
+name = "Intesa Sanpaolo S.p.A."
+aliases = ["intesa sanpaolo"]
+
+[[banks]]
+code = "0149"
+key = "bankofchina"
+name = "Bank of China Turkey A.Ş."
+aliases = ["bank of china turkey", "bank of china"]
+
+[[banks]]
+code = "0151"
+key = "dyatirim"
+name = "D Yatırım Bankası A.Ş."
+aliases = ["d yatirim bankasi", "d yatirim"]
+
+[[banks]]
+code = "0152"
+key = "destekyatirim"
+name = "Destek Yatırım Bankası A.Ş."
+aliases = ["destek yatirim bankasi", "destek yatirim", "destekbank"]
+
+[[banks]]
+code = "0153"
+key = "misyonyatirim"
+name = "Misyon Yatırım Bankası A.Ş."
+aliases = ["misyon yatirim bankasi", "misyon yatirim"]
+
+[[banks]]
+code = "0154"
+key = "terayatirim"
+name = "Tera Yatırım Bankası A.Ş."
+aliases = ["tera yatirim bankasi", "tera yatirim"]
+
+[[banks]]
+code = "0155"
+key = "qyatirim"
+name = "Q Yatırım Bankası A.Ş."
+aliases = ["q yatirim bankasi", "q yatirim"]
+
+[[banks]]
+code = "0156"
+key = "hedefyatirim"
+name = "Hedef Yatırım Bankası A.Ş."
+aliases = ["hedef yatirim bankasi", "hedef yatirim"]
+
+[[banks]]
+code = "0157"
+key = "enpara"
+name = "Enpara Bank A.Ş."
+aliases = ["enpara bank", "enpara com", "enpara"]
+
+[[banks]]
+code = "0158"
+key = "colendi"
+name = "Colendi Bank A.Ş."
+aliases = ["colendi bank", "colendi"]
+
+[[banks]]
+code = "0159"
+key = "fups"
+name = "FUPS Bank A.Ş."
+aliases = ["fups bank", "fups"]
+
+[[banks]]
+code = "0160"
+key = "ziraatdinamik"
+name = "Ziraat Dinamik Banka A.Ş."
+aliases = ["ziraat dinamik banka", "ziraat dinamik"]
+
+[[banks]]
+code = "0161"
+key = "aytemizyatirim"
+name = "Aytemiz Yatırım Bankası A.Ş."
+aliases = ["aytemiz yatirim bankasi", "aytemiz yatirim"]
+
+[[banks]]
+code = "0203"
+key = "albaraka"
+name = "Albaraka Türk Katılım Bankası A.Ş."
+aliases = ["albaraka turk katilim bankasi", "albaraka turk", "albaraka"]
+
+[[banks]]
+code = "0205"
+key = "kuveyt"
+name = "Kuveyt Türk Katılım Bankası A.Ş."
+aliases = ["kuveyt turk katilim bankasi", "kuveyt turk", "kuveyt"]
+
+[[banks]]
+code = "0206"
+key = "turkiyefinans"
+name = "Türkiye Finans Katılım Bankası A.Ş."
+aliases = ["turkiye finans katilim bankasi", "turkiye finans"]
+
+[[banks]]
+code = "0209"
+key = "ziraatkatilim"
+name = "Ziraat Katılım Bankası A.Ş."
+aliases = ["ziraat katilim bankasi", "ziraat katilim"]
+
+[[banks]]
+code = "0210"
+key = "vakifkatilim"
+name = "Vakıf Katılım Bankası A.Ş."
+aliases = ["vakif katilim bankasi", "vakif katilim"]
+
+[[banks]]
+code = "0211"
+key = "emlakkatilim"
+name = "Türkiye Emlak Katılım Bankası A.Ş."
+aliases = ["turkiye emlak katilim bankasi", "emlak katilim bankasi", "emlak katilim"]
+
+[[banks]]
+code = "0212"
+key = "hayatfinans"
+name = "Hayat Finans Katılım Bankası A.Ş."
+aliases = ["hayat finans katilim bankasi", "hayat finans katilim", "hayat finans"]
+
+[[banks]]
+code = "0213"
+key = "tomkatilim"
+name = "T.O.M. Katılım Bankası A.Ş."
+aliases = ["tom katilim bankasi", "t o m katilim", "tom katilim", "tom bank"]
+
+[[banks]]
+code = "0214"
+key = "dunyakatilim"
+name = "Dünya Katılım Bankası A.Ş."
+aliases = ["dunya katilim bankasi", "dunya katilim"]
+
+[[banks]]
+code = "0215"
+key = "adilkatilim"
+name = "Adil Katılım Bankası A.Ş."
+aliases = ["adil katilim bankasi", "adil katilim"]
+
+[[banks]]
+code = "0216"
+key = "iktisatkatilim"
+name = "İktisat Katılım Bankası A.Ş."
+aliases = ["iktisat katilim bankasi", "iktisat katilim"]
+
+[[banks]]
+code = "0806"
+key = "mkk"
+name = "Merkezi Kayıt Kuruluşu A.Ş."
+aliases = ["merkezi kayit kurulusu", "mkk"]
+
+[[banks]]
+code = "0807"
+key = "ptt"
+name = "PTT A.Ş."
+aliases = ["ptt bank", "pttbank", "ptt"]

@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import io
 import zipfile
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from openpyxl import Workbook
 
 from bank2luca.chart import ChartOfAccounts
-from bank2luca.journal_learner import learn_from_journal_file, read_edefter_zip
+from bank2luca.journal_learner import (
+    learn_from_journal_file,
+    read_edefter_xml_bytes,
+    read_edefter_zip,
+)
 from bank2luca.memory import MemoryStore
 
 
@@ -195,3 +201,80 @@ def test_learn_from_edefter_zip_reads_only_yevmiye_and_skips_reingest(tmp_path: 
 
     second = learn_from_journal_file(zip_path, memory)
     assert second["skipped"] is True
+
+
+def test_read_edefter_xml_bytes_prefers_account_sub_and_handles_namespaces() -> None:
+    xml_data = b"""<?xml version="1.0" encoding="UTF-8"?>
+<root xmlns:alt-cor="http://example.invalid/gl/cor/custom"
+      xmlns:alt-bus="http://example.invalid/gl/bus/custom">
+  <alt-cor:accountingEntries>
+    <alt-cor:entryHeader>
+      <alt-cor:entryNumber>555</alt-cor:entryNumber>
+      <alt-cor:entryComment>Genel Fis Aciklamasi</alt-cor:entryComment>
+      <alt-cor:entryDetail>
+        <alt-cor:account>
+          <alt-cor:accountMainID>320</alt-cor:accountMainID>
+          <alt-cor:accountMainDescription>Saticilar Kebir</alt-cor:accountMainDescription>
+          <alt-cor:accountSub>
+            <alt-cor:accountSubID>320.09.0042</alt-cor:accountSubID>
+            <alt-cor:accountSubDescription>Epsilon Tedarik A.S.</alt-cor:accountSubDescription>
+          </alt-cor:accountSub>
+        </alt-cor:account>
+        <alt-cor:amount>4200.50</alt-cor:amount>
+        <alt-cor:debitCreditCode>B</alt-cor:debitCreditCode>
+        <alt-cor:postingDate>2026-11-18</alt-cor:postingDate>
+        <alt-cor:detailComment>Epsilon Fatura Odemesi</alt-cor:detailComment>
+      </alt-cor:entryDetail>
+      <alt-cor:entryDetail>
+        <alt-cor:account>
+          <alt-cor:accountMainID>102</alt-cor:accountMainID>
+          <alt-cor:accountMainDescription>Bankalar Kebir</alt-cor:accountMainDescription>
+          <alt-cor:accountSub>
+            <alt-cor:accountSubID>102.06.0003</alt-cor:accountSubID>
+            <alt-cor:accountSubDescription>Ornek Banka TL</alt-cor:accountSubDescription>
+          </alt-cor:accountSub>
+        </alt-cor:account>
+        <alt-cor:amount>4200.50</alt-cor:amount>
+        <alt-cor:debitCreditCode>C</alt-cor:debitCreditCode>
+        <alt-cor:postingDate>2026-11-18</alt-cor:postingDate>
+      </alt-cor:entryDetail>
+    </alt-cor:entryHeader>
+  </alt-cor:accountingEntries>
+</root>
+"""
+    entries = read_edefter_xml_bytes(xml_data)
+    assert len(entries) == 2
+
+    supplier, bank = entries
+    assert supplier.account_code == "320.09.0042"
+    assert supplier.account_name == "Epsilon Tedarik A.S."
+    assert supplier.debit == Decimal("4200.50")
+    assert supplier.credit == Decimal("0.00")
+    assert supplier.description == "Epsilon Fatura Odemesi"
+    assert supplier.entry_date == date(2026, 11, 18)
+    assert supplier.counterpart_codes == ("102.06.0003",)
+
+    assert bank.account_code == "102.06.0003"
+    assert bank.account_name == "Ornek Banka TL"
+    assert bank.debit == Decimal("0.00")
+    assert bank.credit == Decimal("4200.50")
+    assert bank.description == "Genel Fis Aciklamasi"
+    assert bank.counterpart_codes == ("320.09.0042",)
+
+    memory = MemoryStore()
+    assert memory.learn(supplier.description, supplier.account_code, direction="out") is not None
+    dec = memory.lookup("Epsilon Fatura Odemesi", direction="out")
+    assert dec is not None
+    assert dec.account_code == "320.09.0042"
+
+
+def test_is_yevmiye_xml_member_rejects_renamed_defter_without_entries() -> None:
+    from bank2luca.journal_learner import is_yevmiye_xml_member
+
+    berat_like = b'<edefter:defter xmlns:edefter="http://www.edefter.gov.tr"/>'
+    assert is_yevmiye_xml_member("yeniden_adlandirilmis.xml", berat_like) is False
+    assert is_yevmiye_xml_member("0000000000-202612-K-000001.xml", berat_like) is False
+    assert (
+        is_yevmiye_xml_member("yevmiye.xml", b"<gl-cor:accountingEntries><gl-cor:entryHeader/>")
+        is True
+    )

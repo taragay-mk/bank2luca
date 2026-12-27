@@ -10,8 +10,14 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from bank2luca.models import MatchDecision, StatementRow, VoucherLine
-from bank2luca.tabular import safe_cell
+from bank2luca.models import (
+    TWO_DP,
+    UNMATCHED_FALLBACK_CODE,
+    MatchDecision,
+    StatementRow,
+    VoucherLine,
+)
+from bank2luca.tabular import fold_turkish, safe_cell
 
 LUCA_HEADERS: tuple[str, ...] = (
     "Fiş No",
@@ -48,7 +54,17 @@ REVIEW_HEADERS: tuple[str, ...] = (
 
 MAX_ROWS_PER_SHEET = 400
 DEFAULT_DOCUMENT_TYPE = "MF"
-TWO_DP = Decimal("0.01")
+EIGHT_DP = Decimal("0.00000001")
+FX_EXCHANGE_MARKERS = (
+    "doviz alis",
+    "doviz satis",
+    "doviz alim",
+    "doviz satim",
+    "doviz bozum",
+    "kur bozum",
+    "fx buy",
+    "fx sell",
+)
 
 HEADER_FILL = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
 HEADER_FONT = Font(color="FFFFFF", bold=True)
@@ -58,6 +74,55 @@ WARN_FILL = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="sol
 def quantize_money(value: Decimal) -> Decimal:
     """Tutarı 2 ondalık haneye yuvarlar."""
     return value.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+
+def quantize_rate(value: Decimal) -> Decimal:
+    """Döviz kurunu 8 ondalık haneye (`ROUND_HALF_UP`) yuvarlar."""
+    return value.quantize(EIGHT_DP, rounding=ROUND_HALF_UP)
+
+
+def is_fx_exchange_row(row: StatementRow) -> bool:
+    """Satırın döviz alım/satım işlemi olup olmadığını belirler."""
+    if row.is_fx_exchange:
+        return True
+    folded = fold_turkish(f"{row.sanitized_description} {row.description}")
+    return any(marker in folded for marker in FX_EXCHANGE_MARKERS)
+
+
+def _resolve_tl_and_fx_amounts(
+    row: StatementRow,
+    amount: Decimal,
+) -> tuple[Decimal, Decimal | None, Decimal | None, bool]:
+    """`(tl_tutar, kur, doviz_tutar, doviz_alim_satim_mi)` dörtlüsünü hesaplar."""
+    currency = (row.currency or "TRY").upper()
+    if currency == "TRY":
+        return amount, row.exchange_rate, None, False
+    fx_exchange = is_fx_exchange_row(row)
+    if fx_exchange and row.tl_amount is not None and row.tl_amount > 0:
+        tl_amount = quantize_money(row.tl_amount)
+        if row.exchange_rate is not None and row.exchange_rate > 0:
+            rate = quantize_rate(row.exchange_rate)
+        else:
+            rate = quantize_rate(tl_amount / amount)
+        return tl_amount, rate, amount, True
+    fx_rate = row.exchange_rate
+    if fx_rate is not None and fx_rate > 0:
+        return quantize_money(amount * fx_rate), fx_rate, amount, fx_exchange
+    return Decimal("0.00"), None, amount, fx_exchange
+
+
+def validate_voucher_balance(lines: Sequence[VoucherLine]) -> None:
+    """Her fişin toplam Borç == toplam Alacak dengesini `Decimal` bazında doğrular."""
+    totals: dict[str, list[Decimal]] = {}
+    for line in lines:
+        bucket = totals.setdefault(line.voucher_no, [Decimal("0.00"), Decimal("0.00")])
+        bucket[0] += quantize_money(line.debit)
+        bucket[1] += quantize_money(line.credit)
+    for voucher_no, (total_debit, total_credit) in totals.items():
+        if total_debit != total_credit:
+            raise ValueError(
+                f"Fiş dengesiz ({voucher_no}): Borç={total_debit} != Alacak={total_credit}"
+            )
 
 
 def build_voucher_lines(
@@ -74,22 +139,82 @@ def build_voucher_lines(
 
     lines: list[VoucherLine] = []
     for idx, (row, decision) in enumerate(items, start=1):
-        amount = quantize_money(row.abs_amount)
-        if amount == Decimal("0.00"):
+        raw_amount = quantize_money(row.abs_amount)
+        if raw_amount == Decimal("0.00"):
             continue
-        counter_code = decision.account_code.strip() or "999.99.999"
+        tl_amount, fx_rate, fx_amount, is_fx_swap = _resolve_tl_and_fx_amounts(row, raw_amount)
+        counter_code = decision.account_code.strip() or UNMATCHED_FALLBACK_CODE
         voucher_no = f"{voucher_prefix}-{row.txn_date.strftime('%Y%m%d')}-{idx:04d}"
         doc_no = row.reference or f"{idx:04d}"
         detail = row.sanitized_description or row.description
-        fx_rate = row.exchange_rate
-        fx_amount = amount if row.currency != "TRY" else None
+
+        if (
+            row.direction == "in"
+            and row.commission_amount is not None
+            and row.commission_amount > 0
+        ):
+            ks_amount = quantize_money(row.commission_amount)
+            gross_amount = raw_amount + ks_amount
+            comm_code = row.commission_account_code.strip() or UNMATCHED_FALLBACK_CODE
+            lines.append(
+                VoucherLine(
+                    account_code=clean_bank_code,
+                    debit=raw_amount,
+                    credit=Decimal("0.00"),
+                    currency=row.currency or "TRY",
+                    exchange_rate=row.exchange_rate,
+                    fx_amount=None,
+                    voucher_no=voucher_no,
+                    voucher_date=row.txn_date,
+                    voucher_description=voucher_description,
+                    document_no=doc_no,
+                    document_date=row.txn_date,
+                    line_description=detail,
+                    document_type=document_type,
+                )
+            )
+            lines.append(
+                VoucherLine(
+                    account_code=comm_code,
+                    debit=ks_amount,
+                    credit=Decimal("0.00"),
+                    currency=row.currency or "TRY",
+                    exchange_rate=row.exchange_rate,
+                    fx_amount=None,
+                    voucher_no=voucher_no,
+                    voucher_date=row.txn_date,
+                    voucher_description=voucher_description,
+                    document_no=doc_no,
+                    document_date=row.txn_date,
+                    line_description=f"{detail} (POS Komisyon)",
+                    document_type=document_type,
+                )
+            )
+            lines.append(
+                VoucherLine(
+                    account_code=counter_code,
+                    debit=Decimal("0.00"),
+                    credit=gross_amount,
+                    currency=row.currency or "TRY",
+                    exchange_rate=row.exchange_rate,
+                    fx_amount=None,
+                    voucher_no=voucher_no,
+                    voucher_date=row.txn_date,
+                    voucher_description=voucher_description,
+                    document_no=doc_no,
+                    document_date=row.txn_date,
+                    line_description=detail,
+                    document_type=document_type,
+                )
+            )
+            continue
 
         if row.direction == "in":
-            bank_debit, bank_credit = amount, Decimal("0.00")
-            counter_debit, counter_credit = Decimal("0.00"), amount
+            bank_debit, bank_credit = tl_amount, Decimal("0.00")
+            counter_debit, counter_credit = Decimal("0.00"), tl_amount
         else:
-            bank_debit, bank_credit = Decimal("0.00"), amount
-            counter_debit, counter_credit = amount, Decimal("0.00")
+            bank_debit, bank_credit = Decimal("0.00"), tl_amount
+            counter_debit, counter_credit = tl_amount, Decimal("0.00")
 
         common = {
             "voucher_no": voucher_no,
@@ -99,15 +224,19 @@ def build_voucher_lines(
             "document_date": row.txn_date,
             "line_description": detail,
             "document_type": document_type,
-            "currency": row.currency or "TRY",
-            "exchange_rate": fx_rate,
-            "fx_amount": fx_amount,
         }
+        fx_currency = row.currency or "TRY"
+        counter_currency = None if (is_fx_swap and fx_currency != "TRY") else fx_currency
+        counter_rate = None if (is_fx_swap and fx_currency != "TRY") else fx_rate
+        counter_fx_amount = None if (is_fx_swap and fx_currency != "TRY") else fx_amount
         lines.append(
             VoucherLine(
                 account_code=clean_bank_code,
                 debit=bank_debit,
                 credit=bank_credit,
+                currency=fx_currency,
+                exchange_rate=fx_rate,
+                fx_amount=fx_amount,
                 **common,
             )
         )
@@ -116,6 +245,9 @@ def build_voucher_lines(
                 account_code=counter_code,
                 debit=counter_debit,
                 credit=counter_credit,
+                currency=counter_currency,
+                exchange_rate=counter_rate,
+                fx_amount=counter_fx_amount,
                 **common,
             )
         )
@@ -182,6 +314,7 @@ def write_luca_workbook(
     max_rows_per_sheet: int = MAX_ROWS_PER_SHEET,
 ) -> tuple[Path, int]:
     """Luca 14 sütun (A:N), MF belge türlü ve sayfa başı en fazla 400 satırlı XLSX yazar."""
+    validate_voucher_balance(lines)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     chunks = chunk_voucher_lines(lines, max_rows=max_rows_per_sheet)
     wb = Workbook()
