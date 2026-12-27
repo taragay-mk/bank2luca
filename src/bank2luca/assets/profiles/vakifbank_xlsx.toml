@@ -1,0 +1,21 @@
+# VakıfBank XLSX (17 sütunlu) hesap hareketleri profili (B/A: A='+', B='-').
+name = "vakifbank_xlsx"
+description = "VakıfBank 17 sütunlu XLSX ekstresi (HAREKET TARIH/İŞLEM TARİHİ, işaretli TUTAR, B/A)."
+mode = "signed_amount"
+encoding = "utf-8-sig"
+delimiter = ";"
+skip_rows = 0
+date_formats = ["%d.%m.%Y", "%d/%m/%Y", "%Y-%m-%d"]
+default_currency = "TRY"
+bank_account_code = ""
+positive_is_inflow = true
+
+[columns]
+date = ["islem tarihi", "hareket tarih", "tarih"]
+description = ["aciklama", "islem"]
+reference = ["islem no", "fis no", "referans", "ref no"]
+amount = ["tutar"]
+direction = ["b a", "ba", "borc alacak", "yon", "islem yonu"]
+balance = ["bakiye"]
+currency = ["para birimi", "doviz"]
+counterparty = ["vkn", "tckn", "karsi taraf"]

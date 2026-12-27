@@ -96,10 +96,11 @@ def _run_single_auto_statement(
     chart_path: Path | None,
     configured_bank_code: str,
     llm_client: OllamaClient | None,
+    profile_override: str | None = None,
     force: bool = False,
 ) -> PipelineResult:
     """PWD otomatik akışında tek bir banka ekstresini algılayıp işler."""
-    profile_name = detect_statement_profile(statement_path)
+    profile_name = profile_override or detect_statement_profile(statement_path)
     profile = load_profile(profile_name, workspace=workspace)
     bank_code = configured_bank_code or profile.bank_account_code
     bank_code = _prompt_bank_account_code(bank_code)
@@ -139,6 +140,7 @@ def _cmd_auto(args: argparse.Namespace) -> int:
         return 0
 
     configured_code = _require_bank_account_code(getattr(args, "bank_account", None))
+    profile_override = (getattr(args, "profile", None) or "").strip() or None
     llm_client = _build_llm_client(args)
     for statement in discovered.statements:
         result = _run_single_auto_statement(
@@ -147,6 +149,7 @@ def _cmd_auto(args: argparse.Namespace) -> int:
             chart_path=chart_path,
             configured_bank_code=configured_code,
             llm_client=llm_client,
+            profile_override=profile_override,
             force=getattr(args, "force", False),
         )
         _render_result(result)
@@ -266,6 +269,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Banka ekstrelerini Luca MMP 14 sütunlu MF fişlerine dönüştürür.",
     )
     parser.add_argument("--version", action="version", version=f"bank2luca {__version__}")
+    parser.add_argument(
+        "-p",
+        "--profile",
+        help="Profil adı veya TOML yolu (boşsa her ekstre için otomatik algılanır)",
+    )
     parser.add_argument("--bank-account", help="Varsayılan banka hesap kodu (ör. 102.01.001)")
     parser.add_argument("--llm", action="store_true", help="Eşleşmeyen satırlar için Ollama kullan")
     parser.add_argument("--no-llm", action="store_true", help="Ollama desteğini devre dışı bırak")

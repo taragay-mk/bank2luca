@@ -1,0 +1,20 @@
+# Akbank CSV hesap hareketleri profili (cp1254, noktalı virgül, işaretli tutar).
+name = "akbank_csv"
+description = "Akbank CSV ekstresi (cp1254, ';', tarih: YYYY-MM-DD-HH.MM.SS.ffffff, işaretli Tutar)."
+mode = "signed_amount"
+encoding = "cp1254"
+delimiter = ";"
+skip_rows = 0
+date_formats = ["%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"]
+default_currency = "TRY"
+bank_account_code = ""
+positive_is_inflow = true
+
+[columns]
+date = ["tarih", "islem tarihi"]
+description = ["aciklama", "islem aciklamasi"]
+reference = ["evrak no", "dekont no", "referans"]
+amount = ["tutar", "islem tutari"]
+balance = ["bakiye"]
+currency = ["para birimi", "doviz"]
+counterparty = ["karsi taraf", "unvan"]

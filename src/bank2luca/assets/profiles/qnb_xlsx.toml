@@ -1,0 +1,22 @@
+# QNB XLSX hesap hareketleri profili (B/A sütunlu, işaretli Tutar: A='+', B='-').
+name = "qnb_xlsx"
+description = "QNB XLSX ekstresi (İşlem Tarihi: DD/MM/YYYY, B/A + işaretli Tutar, Fiş No, Fiş Açıklama)."
+mode = "signed_amount"
+encoding = "utf-8-sig"
+delimiter = ";"
+skip_rows = 0
+date_formats = ["%d/%m/%Y", "%d.%m.%Y", "%Y-%m-%d"]
+default_currency = "TRY"
+bank_account_code = ""
+positive_is_inflow = true
+
+[columns]
+date = ["islem tarihi", "valor tarihi", "tarih"]
+# Fiş Açıklama daha detaylıdır; yoksa İşlem Açıklaması kullanılır.
+description = ["fis aciklama", "islem aciklamasi", "aciklama"]
+reference = ["fis no", "evrak no", "dekont no", "referans"]
+amount = ["tutar", "islem tutari"]
+direction = ["b a", "ba", "borc alacak", "yon", "islem yonu"]
+balance = ["bakiye"]
+currency = ["para birimi", "doviz"]
+counterparty = ["karsi taraf", "unvan"]
