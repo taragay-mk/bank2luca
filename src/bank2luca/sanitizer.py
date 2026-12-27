@@ -8,7 +8,12 @@ from decimal import Decimal
 from typing import Any
 
 from bank2luca.bank_registry import strip_intermediary_bank_names
-from bank2luca.normalization import IBAN_RE, TOXIC_PHRASES_RE, extract_ibans
+from bank2luca.normalization import (
+    IBAN_RE,
+    TOXIC_PHRASES_RE,
+    extract_ibans,
+    strip_counterpart_noise,
+)
 from bank2luca.tabular import fold_turkish, parse_turkish_decimal
 from bank2luca.text_safety import (
     FX_RATE_CLAUSE_RE,
@@ -354,23 +359,41 @@ def build_clean_description(
     direction: str = "out",
     max_len: int = DEFAULT_MAX_DESCRIPTION_LEN,
 ) -> tuple[str, str]:
-    """Ön temizlikle `(counterparty, kisa_temiz_aciklama)` döndürür (eşleştirme dostu)."""
-    clean_input = strip_toxic_phrases(sanitize_text(text or ""))
+    """En üst öncelikli evrensel temizlikle `(counterparty, kisa_temiz_aciklama)` döndürür."""
+    raw_safe = sanitize_text(text or "")
+    rate_snippet, _ = extract_exchange_rate(raw_safe)
     party, action = extract_transfer_parties(
-        clean_input,
+        raw_safe,
         own_company=own_company,
         direction=direction,
     )
-    rate_snippet, _ = extract_exchange_rate(clean_input)
     if party:
-        head = f"{party} - {action}" if action else party
-        return party, sanitize_description(
-            f"{head} {rate_snippet}" if rate_snippet else head,
+        clean_party = strip_edge_punct(
+            sanitize_text(
+                strip_counterpart_noise(
+                    strip_intermediary_bank_names(party),
+                    own_company_name=own_company,
+                )
+            )
+        )
+        raw_body = (
+            f"{clean_party} - {action}" if (clean_party and action) else (clean_party or action)
+        )
+        cleaned_body = strip_counterpart_noise(
+            strip_intermediary_bank_names(raw_body),
+            own_company_name=own_company,
+        )
+        return clean_party, sanitize_description(
+            f"{cleaned_body} {rate_snippet}" if rate_snippet else cleaned_body,
             max_len=max_len,
         )
-    cleaned = DATE_TIME_NOISE_RE.sub(" ", clean_input)
-    cleaned = strip_intermediary_bank_names(cleaned)
-    return "", sanitize_description(cleaned, max_len=max_len)
+    without_fx, _ = extract_fx_rate_clause(raw_safe)
+    cleaned = strip_intermediary_bank_names(without_fx)
+    cleaned = strip_counterpart_noise(cleaned, own_company_name=own_company)
+    return "", sanitize_description(
+        f"{cleaned} {rate_snippet}" if rate_snippet else cleaned,
+        max_len=max_len,
+    )
 
 
 def _format_virman_label(
@@ -470,12 +493,12 @@ def sanitize_description(
     return truncate_with_fx(cleaned, max_len=max_len, fx_rate=fx_rate)
 
 
-def normalize_matching_key(text: str) -> str:
-    """Hafıza ve kural eşleştirmesi için gürültüsüz, deterministik açıklama anahtarı üretir."""
+def normalize_matching_key(text: str, *, own_company_name: str = "") -> str:
+    """Hafıza ve kural eşleştirmesi için evrensel temizlikten geçmiş deterministik anahtar."""
     without_rate, _ = extract_fx_rate_clause(text or "")
-    base = sanitize_description(without_rate, max_len=240, strip_iban=True)
-    folded = fold_turkish(base)
-    folded = re.sub(r"\b\d{6,}\b", " ", folded)
+    cleaned = strip_intermediary_bank_names(without_rate)
+    cleaned = strip_counterpart_noise(cleaned, own_company_name=own_company_name)
+    folded = fold_turkish(cleaned)
     folded = re.sub(r"[^a-z0-9 ]+", " ", folded)
     tokens = [tok for tok in folded.split() if len(tok) > 1]
     return " ".join(tokens[:8])

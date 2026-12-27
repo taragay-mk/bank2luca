@@ -131,7 +131,7 @@ def _strip_own_company_phrase(text: str, own_company_name: str) -> str:
         for tok in re.sub(r"[^a-z0-9 ]+", " ", fold_turkish(own_company_name)).split()
         if len(tok) >= 2 and not tok.isdigit() and tok not in LEGAL_SUFFIX_STOP_WORDS
     ]
-    if not own_core:
+    if len(own_core) < 2:
         return text
     raw_words = text.split()
     folded_words = [re.sub(r"[^a-z0-9]+", "", fold_turkish(w)) for w in raw_words]
@@ -149,13 +149,62 @@ def _strip_own_company_phrase(text: str, own_company_name: str) -> str:
     return " ".join(kept)
 
 
+# En üst öncelikli evrensel temizlik kalıpları (tüm bankalarda ortak)
+UNIVERSAL_DATE_RE = re.compile(
+    r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\b"
+    r"|\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b"
+    r"|\b\d{1,2}:\d{2}(?::\d{2})?\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_REF_NO_RE = re.compile(
+    r"(?:sorgu|referans|ref|fi[şs]|m[üu][şs]teri|dekont|i[şs]lem|hesap)\s*"
+    r"(?:no['’]?lu|nolu|numaras[ıi]|no)\s*[:=]?\s*[a-zA-Z0-9\-/]*"
+    r"|\b(?:v\.?\s*d\.?|vergi\s+dairesi)\s*:?\s*[^.,;\-\r\n]+?(?=\s*(?:v\.?\s*n\.?|vkn|tckn|sorgu|ref|tr\d|[.,;\-]|$))"
+    r"|\b(?:v\.?\s*n\.?|vkn|tckn)\s*:?\s*\d{10,11}\b"
+    r"|\b\d{6,}\s*(?:sorgu|referans|ref)\s*(?:no['’]?lu|nolu)\b"
+    r"|\b[a-zA-Z0-9]{2,6}20\d{2}\d{5,}(?:nolu)?\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_BRANCH_RE = re.compile(
+    r"(?:^|[\s,.\-/])(?:[şs]ube(?:\s+ad[ıi])?|[şs]b\.?)\s*:?\s*[^.,;\-\r\n]+?"
+    r"(?=\s*(?:[.,;\-/]|v\.?\s*n\.?|v\.?\s*d\.?|sorgu|tr\d|$))"
+    r"|\b[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]+\s+(?:[şs]ubesi|[şs]b\.?)\b"
+    r"|\bsubesi\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_FILLER_PHRASES_RE = re.compile(
+    r"\bcari\s+hesab[ae]\s+mahsuben\b"
+    r"|\bhesab[ae]\s+mahsuben\b"
+    r"|\bcari\s+hesab[ae]\s+istinaden\b"
+    r"|\banl[ıi]k\s+[öo]deme\b"
+    r"|\bltd\.?\s*[şs]ti\.?\b"
+    r"|\ba\.?\s*[şs]\.?(?=\s|$|[.,;\-)/])"
+    r"|\b(?:hesab[ıi]ndan|hesab[ıi]na|taraf[ıi]ndan|taraf[ıi]na|gelen|giden|yap[ıi]lan|"
+    r"yap[ıi]lm[ıi][şs]t[ıi]r|fast|eft|havale|transfer|[öo]demesi|[öo]deme|bedeli|bedel|"
+    r"limited|anonim|[şs]irketi|[şs]irket|sanayi|ticaret|ithalat|ihracat|"
+    r"san\.?|tic\.?|ith\.?|ihr\.?|ltd\.?|[şs]ti\.?|tarihli|nolu|no['’]?lu|"
+    r"iban|merkez|nezdindeki|ve)\b",
+    re.IGNORECASE,
+)
+UNIVERSAL_NUMBER_RE = re.compile(r"\b\d{6,}\b")
+
+
 def strip_counterpart_noise(text: str, *, own_company_name: str = "") -> str:
-    """Cari karşılaştırması öncesi `T.C.`, e-Fatura no, `mahsuben` ve bitişik unvanı soyar."""
-    cleaned = TOXIC_PHRASES_RE.sub(" ", text or "")
+    """En üst öncelikli evrensel temizlik: tarih, ref/IBAN/VKN, kendi unvan, dolgu ve ekler."""
+    cleaned = text or ""
+    cleaned = IBAN_INLINE_RE.sub(" ", cleaned)
+    cleaned = IBAN_RE.sub(" ", cleaned)
+    cleaned = UNIVERSAL_DATE_RE.sub(" ", cleaned)
+    cleaned = UNIVERSAL_REF_NO_RE.sub(" ", cleaned)
+    cleaned = UNIVERSAL_BRANCH_RE.sub(" ", cleaned)
+    cleaned = TOXIC_PHRASES_RE.sub(" ", cleaned)
     cleaned = COUNTERPART_NOISE_RE.sub(" ", cleaned)
     if own_company_name:
         cleaned = _strip_own_company_phrase(cleaned, own_company_name)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = UNIVERSAL_NUMBER_RE.sub(" ", cleaned)
+    cleaned = UNIVERSAL_FILLER_PHRASES_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"(?<!\d)\.(?!\d)", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip(" -|,.:/()")
 
 
 def expand_counterpart_tokens(text: str) -> list[str]:

@@ -306,3 +306,16 @@ def test_multi_leaf_193_matches_by_bank_and_multi_leaf_335_picks_salary() -> Non
     assert dec_335_tie.account_code == "335.01.0005"
     assert dec_335_tie.review_required is True
     assert "335.01.0001" in dec_335_tie.reason
+
+    # 4) "SUBESI" kelimesi içindeki "bes" alt dizesi 335.01.0003 (BES) hesabını tetiklememeli
+    subesi_salary = StatementRow(
+        row_index=3,
+        txn_date=date(2026, 5, 1),
+        description="2026 NİSAN MAAŞ ÖDEMESİ - IBAN MERKEZ SUBESI NEZDİNDEKİ PERSONEL",
+        amount=Decimal("-28000.00"),
+        direction="out",
+        currency="TRY",
+    )
+    dec_subesi = engine.match(subesi_salary, chart=single_salary_chart)
+    assert dec_subesi is not None
+    assert dec_subesi.account_code == "335.01.0001"

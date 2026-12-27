@@ -1157,14 +1157,24 @@ def pick_interest_income_642_account(
     )
 
 
+def _word_present(word: str, folded: str) -> bool:
+    return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", folded) is not None
+
+
 def _pick_salary_candidate_pool(leaves: list[AccountInfo], folded: str) -> list[AccountInfo]:
     for trigger_words, target_words in _PAYROLL_SUBTYPE_WORDS:
-        if any(tw in folded for tw in trigger_words):
-            hits = [a for a in leaves if any(w in fold_turkish(a.name) for w in target_words)]
+        if any(_word_present(tw, folded) for tw in trigger_words):
+            hits = [
+                a
+                for a in leaves
+                if any(_word_present(w, fold_turkish(a.name)) for w in target_words)
+            ]
             if hits:
                 return hits
     general = [
-        a for a in leaves if not any(ex in fold_turkish(a.name) for ex in _PAYROLL_EXCLUDE_WORDS)
+        a
+        for a in leaves
+        if not any(_word_present(ex, fold_turkish(a.name)) for ex in _PAYROLL_EXCLUDE_WORDS)
     ]
     if not general:
         return leaves

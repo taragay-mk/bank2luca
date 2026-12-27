@@ -220,7 +220,9 @@ def test_e_sanitizer_strips_cari_hesaba_mahsuben_first() -> None:
     assert "mahsuben" not in strip_toxic_phrases(raw).lower()
     _, clean = build_clean_description(raw, direction="out")
     assert "mahsuben" not in clean.lower()
-    assert "ALFA LTD." in clean
+    assert "ALFA" in clean
+    assert "LTD" not in clean
+    assert "ödemesi" not in clean.lower()
 
 
 def test_f_eft_fee_never_goes_to_180_and_uses_non_personnel_770() -> None:
