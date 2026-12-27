@@ -102,19 +102,87 @@ def test_strip_edge_punct_preserves_abbreviation_dots_and_word_boundary_fx() -> 
 
 
 def test_universal_cleaner_preserves_fx_amounts_and_handles_all_bank_noise() -> None:
-    # 1) İşbank kur (49,8219000) ve tutar (125000,00) kesilmemeli
-    assert "49,8219000" in remove_noise("6126-0338173 DÖVİZ SATIŞ / 49,8219000")
-    assert "125000,00" in remove_noise("ÜCRET H2611389526242 125000,00 TRY ÜZ.")
-    assert "H2611389526242" not in remove_noise("ÜCRET H2611389526242 125000,00 TRY ÜZ.")
-    # 2) İşbank * ayırıcı
+    # 1) İşbank kur (49,8219000) korunur; 6126-xxxxxxx ve İŞCEP temizlenir
+    cleaned_fx = remove_noise("6126-0338173.İŞCEP. DÖVİZ SATIŞ / 49,8219000")
+    assert "49,8219000" in cleaned_fx
+    assert "6126-0338173" not in cleaned_fx
+    assert "İŞCEP" not in cleaned_fx
+    # 2) Tutar + TRY ÜZ. ve H26... referansı temizlenir, ÜCRET/BSMV korunur
+    assert remove_noise("ÜCRET H2611389526242 125000,00 TRY ÜZ.") == "ÜCRET"
+    assert remove_noise("BSMV H2610285320081 7,98 TRY ÜZ.") == "BSMV"
+    # 3) İşbank * ayırıcı
     assert "*" not in remove_noise("INV2026-100*ORNEK AGRO*H2610283174918")
-    # 3) VakıfBank sorgu numaralı ve QNB boş VADE TARİHİ:
+    # 4) VakıfBank sorgu numaralı ve QNB boş VADE TARİHİ:
     assert "sorgu numaralı" not in remove_noise("9875657 sorgu numaralı ORNEK")
     assert "VADE TARİHİ" not in remove_noise("VADELİ TEMDİT | VADE TARİHİ: 13.04.2026 |")
-    # 4) Katılım PDF etiketleri ve maskeli yıldızlar
+    # 5) Katılım PDF etiketleri ve maskeli yıldızlar
     cleaned_pdf = remove_noise("Amr= ORNEK Gönd.Bank.Kodu= 15 Müşteri-EkNo:982575-2000 ***********")
     for noise in ("Amr=", "Gönd.Bank.Kodu", "Müşteri-EkNo", "****"):
         assert noise not in cleaned_pdf
+
+
+def test_concise_luca_display_cleaning_and_kept_context() -> None:
+    # Şube-hesap, İŞCEP ve kanal artığı SATIŞ silinir; kur korunur
+    assert (
+        format_standardized_description("6126-0091614.İŞCEP. DÖVİZ SATIŞ / 49,8219000")
+        == "DÖVİZ SATIŞ / 49,8219000"
+    )
+    assert format_standardized_description("6126-0338173.İŞCEP. SATIŞ ORNEK") == "ORNEK"
+    # Döviz / POS / Satış iadesi bağlamında SATIŞ korunur
+    assert "POS SATIŞ" in format_standardized_description("POS SATIŞ ORNEK")
+    assert "SATIŞ İADESİ" in format_standardized_description("ORNEK SATIŞ İADESİ")
+
+    # Ek kur biçimleri (boşluklu KUR ve 1 USD = ...) kısaltma sırasında korunur
+    long_kur = "ORNEK FIRMA " + ("uzun aciklama kelimesi " * 5) + "KUR 49,8219"
+    res_kur = format_standardized_description(long_kur)
+    assert len(res_kur) <= MAX_DESCRIPTION_LENGTH
+    assert res_kur.endswith("KUR 49,8219")
+
+    long_pair = "ORNEK FIRMA " + ("uzun aciklama kelimesi " * 5) + "1 USD = 49,8219"
+    res_pair = format_standardized_description(long_pair)
+    assert len(res_pair) <= MAX_DESCRIPTION_LENGTH
+    assert res_pair.endswith("1 USD = 49,8219")
+
+    # NOLU FATURA ÖDEMESİ -> F.X ve tarafından aktarılan temizliği
+    assert (
+        format_standardized_description("ORNEK SANAYİ TİCARET A.Ş. 139 NOLU FATURA ÖDEMESİ FAST")
+        == "ORNEK F.139"
+    )
+    assert (
+        format_standardized_description("ORNEK LTD. ŞTİ. tarafından aktarılan su kirası")
+        == "ORNEK su kirası"
+    )
+    assert format_standardized_description("AHMET DENEME SMMM") == "AHMET DENEME SMMM"
+    assert format_standardized_description("ORNEK A.Ş. sehven iade") == "ORNEK sehven iade"
+
+    # ÜCRET ve BSMV işlem türü korunur (bank_fee kuralıyla bile)
+    assert (
+        format_standardized_description(
+            "ÜCRET H2611389526242 125000,00 TRY ÜZ.",
+            rule_id="bank_fee",
+        )
+        == "ÜCRET"
+    )
+    assert (
+        format_standardized_description(
+            "BSMV H2610285320081 7,98 TRY ÜZ.",
+            rule_id="bank_fee",
+        )
+        == "BSMV"
+    )
+
+    # VDKOD, KURUM KOD ve bağlamlı GİB temizlenir; haciz/icra kısa dosya no korunur
+    assert (
+        format_standardized_description("GİB VDKOD:031250 KURUM KOD:9981 e-haciz bloke ..4415")
+        == "e-haciz bloke ..4415"
+    )
+    assert (
+        format_standardized_description("GİB e-haciz bloke iptal 2026/6343")
+        == "e-haciz bloke iptal 2026/6343"
+    )
+    assert format_standardized_description("..4415 e-haciz bloke") == "..4415 e-haciz bloke"
+    # Başka vergi/haciz bağlamı yoksa GİB korunur
+    assert format_standardized_description("GİB 2026/6343") == "GİB 2026/6343"
 
 
 def test_normalize_matching_key_ignores_labeled_noise() -> None:

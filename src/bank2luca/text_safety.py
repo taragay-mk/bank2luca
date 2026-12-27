@@ -6,6 +6,8 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+_LEADING_SHORT_REF_RE = re.compile(r"^\.\.+\d+")
+
 MAX_DESCRIPTION_LENGTH = 99
 
 # Luca "Banka SQL Exception (Update)" veya CSV yapısını bozan karakterler
@@ -61,8 +63,11 @@ _PRESERVED_DOT_SUFFIX_RE = re.compile(
 # Döviz alış/satış veya işlem kuru ifadeleri (kısaltmada asla kesilmez)
 FX_RATE_CLAUSE_RE = re.compile(
     r"(?:d[öoÖO]v[İiIı]z\s+(?:al[ıiİI][şsŞS]|sat[ıiİI][şsŞS])\s+kur[u:]?\s*[:=]?\s*\d+(?:[.,]\d{1,6})?"
+    r"|d[öoÖO]v[İiIı]z\s+(?:al[ıiİI][şsŞS]|sat[ıiİI][şsŞS])\s*/\s*\d+[.,]\d{1,8}"
     r"|i[şsŞS]lem\s+kuru\s*[:=]?\s*\d+(?:[.,]\d{1,8})?"
-    r"|(?<!\w)kur(?:u)?\s*[:=]\s*\d+(?:[.,]\d{1,8})?)",
+    r"|\b1\s*(?:USD|EUR|GBP|CHF)\s*=\s*\d+[.,]\d{1,8}"
+    r"|(?<!\w)kur(?:u)?\s*[:=]\s*\d+(?:[.,]\d{1,8})?"
+    r"|(?<!\w)kur(?:u)?\s+\d+[.,]\d{1,8})",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -193,8 +198,11 @@ def clean_doc_no(value: Any) -> str:
 
 
 def strip_edge_punct(text: str) -> str:
-    """Baştaki/sondaki artık ayırıcıları temizler; kısaltma noktalarını (`A.Ş.` vb.) korur."""
-    text = text.lstrip(" ,.-:/").rstrip(" ,-:/")
+    """Baştaki/sondaki artık ayırıcıları temizler; kısaltma ve `..4415` noktalarını korur."""
+    text = text.lstrip(" ,-:/")
+    while text.startswith(".") and not _LEADING_SHORT_REF_RE.match(text):
+        text = text[1:].lstrip(" ,-:/")
+    text = text.rstrip(" ,-:/")
     while text.endswith(".") and not _PRESERVED_DOT_SUFFIX_RE.search(text):
         text = text[:-1].rstrip(" ,-:/")
     return text
