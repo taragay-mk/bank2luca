@@ -96,10 +96,12 @@ class MemoryStore:
         direction: str = "any",
         source: str = "journal",
         weight: int = 1,
+        *,
+        own_company_name: str = "",
     ) -> str | None:
         """Bir açıklama anahtarını karşı hesap koduyla hafızaya işler."""
         clean_code = account_code.strip()
-        key = normalize_matching_key(text)
+        key = normalize_matching_key(text, own_company_name=own_company_name)
         if not clean_code or not key:
             return None
         entry = self.mappings.setdefault(
@@ -127,9 +129,10 @@ class MemoryStore:
         direction: str = "any",
         *,
         excluded_codes: set[str] | None = None,
+        own_company_name: str = "",
     ) -> MatchDecision | None:
         """Açıklamaya göre hafızada en güçlü (açık) hesap eşleşmesini döndürür."""
-        key = normalize_matching_key(text)
+        key = normalize_matching_key(text, own_company_name=own_company_name)
         if not key:
             return None
         entry = self.mappings.get(key)

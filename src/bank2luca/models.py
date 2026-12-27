@@ -18,6 +18,28 @@ TWO_DP = Decimal("0.01")
 FX_TL_TOLERANCE = Decimal("0.05")
 VIRMAN_DAY_TOLERANCE = 3  # ±1 iş günü (hafta sonu dahil)
 
+BANK_FEE_RULE_IDS = frozenset(
+    {
+        "bsmv_komisyon",
+        "bank_fee_770",
+        "bank_fee_reversal_770",
+        "bank_fee_fallback",
+        "guarantee_letter_fee",
+        "guarantee_letter_fee_unresolved",
+    }
+)
+VIRMAN_RULE_IDS = frozenset(
+    {
+        "self_company_virman",
+        "fx_exchange",
+        "fx_exchange_102",
+        "fx_exchange_cross_102",
+        "fx_exchange_iban_102",
+        "fx_exchange_suffix_102",
+        "fx_exchange_ambig",
+    }
+)
+
 
 @dataclass(frozen=True)
 class ProfileConfig:

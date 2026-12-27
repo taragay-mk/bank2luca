@@ -22,7 +22,7 @@ def test_vakifbank_strict_name_match_group_ban_fee_reversal_tax_and_dashed_tcmb(
             AccountInfo(code="102.07.0001", name="Vakıf Katılım TL", currency="TRY"),
             AccountInfo(code="120.01.001", name="Ali Aydoğan", currency="TRY"),
             AccountInfo(code="120.01.002", name="MEHMET ÖZTÜRK", currency="TRY"),
-            AccountInfo(code="120.01.003", name="Bayram Yıldırım", currency="TRY"),
+            AccountInfo(code="120.01.003", name="Bayram Deneme", currency="TRY"),
             AccountInfo(code="190.01.001", name="Devreden KDV", currency="TRY"),
             AccountInfo(code="770.02.005", name="Banka Masraf ve Komisyon", currency="TRY"),
         ]
@@ -32,7 +32,7 @@ def test_vakifbank_strict_name_match_group_ban_fee_reversal_tax_and_dashed_tcmb(
     bad_pairs = [
         ("ALİ KARA ödeme", "120.01.001", "Ali Aydoğan"),
         ("MEHMET HANÇER ödeme", "120.01.002", "MEHMET ÖZTÜRK"),
-        ("MESUT YILDIRIM ödeme", "120.01.003", "Bayram Yıldırım"),
+        ("MESUT ORNEKSOY ödeme", "120.01.003", "Bayram Deneme"),
     ]
     for desc, code, acc_name in bad_pairs:
         row = StatementRow(
@@ -107,10 +107,10 @@ def test_vakifbank_strict_name_match_group_ban_fee_reversal_tax_and_dashed_tcmb(
     person_row = StatementRow(
         row_index=13,
         txn_date=date(2026, 8, 26),
-        description="MUSTAFA YILDIRIM gelen transfer",
+        description="MUSTAFA ORNEKSOY gelen transfer",
         amount=Decimal("2500.00"),
         direction="in",
-        counterparty="MUSTAFA YILDIRIM",
+        counterparty="MUSTAFA ORNEKSOY",
     )
     bad_102 = MatchDecision(
         account_code="102.07.0001",

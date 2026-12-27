@@ -127,6 +127,60 @@ def validate_voucher_balance(lines: Sequence[VoucherLine]) -> None:
             )
 
 
+def _build_akpos_lines(
+    row: StatementRow,
+    *,
+    clean_bank_code: str,
+    counter_code: str,
+    raw_amount: Decimal,
+    voucher_no: str,
+    voucher_description: str,
+    doc_no: str,
+    detail: str,
+    comm_detail: str,
+    document_type: str,
+) -> list[VoucherLine]:
+    assert row.commission_amount is not None
+    ks_amount = quantize_money(row.commission_amount)
+    gross_amount = raw_amount + ks_amount
+    comm_code = row.commission_account_code.strip() or UNMATCHED_FALLBACK_CODE
+    currency = row.currency or "TRY"
+    common = {
+        "currency": currency,
+        "exchange_rate": row.exchange_rate,
+        "fx_amount": None,
+        "voucher_no": voucher_no,
+        "voucher_date": row.txn_date,
+        "voucher_description": voucher_description,
+        "document_no": doc_no,
+        "document_date": row.txn_date,
+        "document_type": document_type,
+    }
+    return [
+        VoucherLine(
+            account_code=clean_bank_code,
+            debit=raw_amount,
+            credit=Decimal("0.00"),
+            line_description=detail,
+            **common,
+        ),
+        VoucherLine(
+            account_code=comm_code,
+            debit=ks_amount,
+            credit=Decimal("0.00"),
+            line_description=comm_detail,
+            **common,
+        ),
+        VoucherLine(
+            account_code=counter_code,
+            debit=Decimal("0.00"),
+            credit=gross_amount,
+            line_description=detail,
+            **common,
+        ),
+    ]
+
+
 def build_voucher_lines(
     items: Sequence[tuple[StatementRow, MatchDecision]],
     bank_account_code: str,
@@ -161,9 +215,6 @@ def build_voucher_lines(
             and row.commission_amount is not None
             and row.commission_amount > 0
         ):
-            ks_amount = quantize_money(row.commission_amount)
-            gross_amount = raw_amount + ks_amount
-            comm_code = row.commission_account_code.strip() or UNMATCHED_FALLBACK_CODE
             comm_detail = format_standardized_description(
                 row.description,
                 sanitized_description=row.sanitized_description,
@@ -172,54 +223,17 @@ def build_voucher_lines(
                 rule_id=decision.rule_id,
                 suffix="(POS Komisyon)",
             )
-            lines.append(
-                VoucherLine(
-                    account_code=clean_bank_code,
-                    debit=raw_amount,
-                    credit=Decimal("0.00"),
-                    currency=row.currency or "TRY",
-                    exchange_rate=row.exchange_rate,
-                    fx_amount=None,
+            lines.extend(
+                _build_akpos_lines(
+                    row,
+                    clean_bank_code=clean_bank_code,
+                    counter_code=counter_code,
+                    raw_amount=raw_amount,
                     voucher_no=voucher_no,
-                    voucher_date=row.txn_date,
                     voucher_description=voucher_description,
-                    document_no=doc_no,
-                    document_date=row.txn_date,
-                    line_description=detail,
-                    document_type=document_type,
-                )
-            )
-            lines.append(
-                VoucherLine(
-                    account_code=comm_code,
-                    debit=ks_amount,
-                    credit=Decimal("0.00"),
-                    currency=row.currency or "TRY",
-                    exchange_rate=row.exchange_rate,
-                    fx_amount=None,
-                    voucher_no=voucher_no,
-                    voucher_date=row.txn_date,
-                    voucher_description=voucher_description,
-                    document_no=doc_no,
-                    document_date=row.txn_date,
-                    line_description=comm_detail,
-                    document_type=document_type,
-                )
-            )
-            lines.append(
-                VoucherLine(
-                    account_code=counter_code,
-                    debit=Decimal("0.00"),
-                    credit=gross_amount,
-                    currency=row.currency or "TRY",
-                    exchange_rate=row.exchange_rate,
-                    fx_amount=None,
-                    voucher_no=voucher_no,
-                    voucher_date=row.txn_date,
-                    voucher_description=voucher_description,
-                    document_no=doc_no,
-                    document_date=row.txn_date,
-                    line_description=detail,
+                    doc_no=doc_no,
+                    detail=detail,
+                    comm_detail=comm_detail,
                     document_type=document_type,
                 )
             )

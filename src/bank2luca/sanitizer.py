@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from bank2luca.bank_registry import strip_intermediary_bank_names
+from bank2luca.models import BANK_FEE_RULE_IDS, VIRMAN_RULE_IDS
 from bank2luca.normalization import (
     IBAN_RE,
     TOXIC_PHRASES_RE,
@@ -407,11 +408,9 @@ def _select_standardized_body(
     folded = fold_turkish(without_fx)
     if any(kw in folded for kw in _POS_KEYWORDS):
         return sanitize_description(without_fx, max_len=240, strip_iban=False)
-    if rule_id in ("self_company_virman", "fx_exchange") or any(
-        kw in folded for kw in _VIRMAN_KEYWORDS
-    ):
+    if rule_id in VIRMAN_RULE_IDS or any(kw in folded for kw in _VIRMAN_KEYWORDS):
         return "Virman"
-    if rule_id == "bsmv_komisyon" or rule_id.startswith("bank_fee"):
+    if rule_id in BANK_FEE_RULE_IDS:
         return "Banka Masraf / Komisyon"
     if any(kw in folded for kw in _SALARY_KEYWORDS):
         period_m = _PERIOD_RE.search(without_fx)
