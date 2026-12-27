@@ -70,6 +70,26 @@ _SALARY_KEYWORDS = ("maas", "ucret odemesi", "personel odemesi")
 _REFUND_ESCROW_KEYWORDS = ("iade almak uzere", "emanet olarak gonderilen")
 _SWIFT_KEYWORDS = ("swift", "ihracat bedeli", "ihracat bedel")
 _VIRMAN_KEYWORDS = ("para isteme virman", "virman")
+_CONCISE_BANK_FEE_KEYWORDS = ("bsmv", "ucret", "komisyon", "masraf", "kkdf")
+_TAX_CONTEXT_KEYWORDS = (
+    "haciz",
+    "bloke",
+    "damga",
+    "kdv",
+    "mtv",
+    "muhtasar",
+    "gecici vergi",
+    "kurumlar",
+    "stopaj",
+    "harc",
+    "vergi",
+    "ceza",
+    "tevkifat",
+)
+_SATIS_BEFORE_KEEP = frozenset({"doviz", "efektif", "pos", "kambiyo", "fx"})
+_SATIS_AFTER_KEEP = frozenset({"iade", "iadesi"})
+_BARE_SATIS_RE = re.compile(r"\bsat[ıiİI][şsŞS]\b", re.IGNORECASE | re.UNICODE)
+_GIB_TOKEN_RE = re.compile(r"\bg[ıiİI]b\b\.?", re.IGNORECASE | re.UNICODE)
 _POS_KEYWORDS = (
     "pos yazilim donanim bakim",
     "fiziki pos",
@@ -311,6 +331,30 @@ def build_clean_description(
     )
 
 
+def _strip_contextual_display_noise(text: str) -> str:
+    """Luca çıktı katmanında bağlamlı `GİB` ve kanal artığı `SATIŞ` etiketlerini temizler."""
+    if not text:
+        return ""
+    cleaned = text
+    folded = fold_turkish(cleaned)
+    if any(kw in folded for kw in _TAX_CONTEXT_KEYWORDS):
+        cleaned = _GIB_TOKEN_RE.sub(" ", cleaned)
+
+    parts: list[str] = []
+    pos = 0
+    for match in _BARE_SATIS_RE.finditer(cleaned):
+        before_words = fold_turkish(cleaned[: match.start()]).split()[-3:]
+        after_words = fold_turkish(cleaned[match.end() :]).split()[:1]
+        keep = bool(set(before_words) & _SATIS_BEFORE_KEEP) or (
+            bool(after_words) and after_words[0] in _SATIS_AFTER_KEEP
+        )
+        parts.append(cleaned[pos : match.start()])
+        parts.append(match.group(0) if keep else " ")
+        pos = match.end()
+    parts.append(cleaned[pos:])
+    return strip_edge_punct(MULTI_SPACE_RE.sub(" ", "".join(parts)))
+
+
 def _select_standardized_body(
     raw_text: str,
     fallback_clean: str,
@@ -325,6 +369,13 @@ def _select_standardized_body(
     if rule_id in VIRMAN_RULE_IDS or any(kw in folded for kw in _VIRMAN_KEYWORDS):
         return "Virman"
     if rule_id in BANK_FEE_RULE_IDS:
+        clean_folded = fold_turkish(fallback_clean)
+        if (
+            fallback_clean
+            and len(fallback_clean) <= 40
+            and any(kw in clean_folded for kw in _CONCISE_BANK_FEE_KEYWORDS)
+        ):
+            return fallback_clean
         return "Banka Masraf / Komisyon"
     if any(kw in folded for kw in _SALARY_KEYWORDS):
         period_m = _PERIOD_RE.search(without_fx)
@@ -359,6 +410,7 @@ def format_standardized_description(
         max_len=240,
         strip_iban=True,
     )
+    base_clean = _strip_contextual_display_noise(base_clean)
     party = _clean_party_name(counterparty) if counterparty else ""
     body = _select_standardized_body(
         raw,

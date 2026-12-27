@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from bank2luca.tabular import fold_turkish
-from bank2luca.text_safety import tr_upper
+from bank2luca.text_safety import strip_edge_punct, tr_upper
 
 IBAN_RE = re.compile(r"\bTR\d{2}[\s\-]?(?:\d{4}[\s\-]?){5}\d{2}\b", re.IGNORECASE)
 IBAN_COMPACT_RE = re.compile(r"TR\d{2}[\s\-]?(?:\d{4}[\s\-]?){5}\d{2}", re.IGNORECASE)
@@ -121,7 +121,11 @@ UNIVERSAL_REF_NO_RE = re.compile(
     r"|\b(?:g[öo]nd\.?\s*)?bank\.?\s*kodu\s*[:=]\s*\d+"
     r"|\bm[üu][şs]teri-ekno\s*:?\s*[\d\-]*"
     r"|\b(?:amir|amr|lehdar|lhd|a[çc][ıi]klama|aciklama)\s*[:=]"
-    r"|\b\d{4}-\d{5}\b"
+    r"|\b\d{4}-\d{5,8}\b\.?"
+    r"|\b(?:i[şsŞS]cep|iscep)\b\.?"
+    r"|\bvdkod\s*[:=]?\s*[a-zA-Z0-9\-/]*"
+    r"|\bkurum\s*kod(?:u)?\s*[:=]?\s*[a-zA-Z0-9\-/]*"
+    r"|[\d.,]+\s*(?:TRY|TL|USD|EUR|GBP|CHF)\s*[ÜUüu][Zz]\.?"
     r"|\bH\d{10,}\b"
     r"|\*{3,}"
     r"|\b(?:v\.?\s*d\.?|vergi\s+dairesi)\s*:?\s*[^.,;\-\r\n]+?"
@@ -159,7 +163,7 @@ UNIVERSAL_FILLER_PHRASES_RE = re.compile(
     r"|\ba\.?\s*[şs]\.?(?=\s|$|[.,;\-)/])"
     r"|\bt[üu]rkiye(?:\s+cumhuriyeti)?\b"
     r"|\bt\.\s*c\.?"
-    r"|\b(?:hesab[ıi]ndan|hesab[ıi]na|taraf[ıi]ndan|taraf[ıi]na|gelen|giden|yap[ıi]lan|"
+    r"|\b(?:hesab[ıi]ndan|hesab[ıi]na|taraf[ıi]ndan|taraf[ıi]na|aktar[ıi]lan|gelen|giden|yap[ıi]lan|"
     r"yap[ıi]lm[ıi][şs]t[ıi]r|fast|eft|havale|transfer|[öo]demesi|[öo]deme|bedeli|bedel|"
     r"limited|anonim|[şs]irketi|[şs]irket|sanayi|ticaret|ithalat|ihracat|"
     r"san\.?|tic\.?|ith\.?|ihr\.?|ltd\.?|[şs]ti\.?|tarihli|nolu|no['’]?lu|"
@@ -172,6 +176,10 @@ INVOICE_NO_EXTRACT_RE = re.compile(
     r"(?:fatura\s*no|ft\.?\s*no)\s*:?\s*([A-Z0-9][A-Z0-9\-/]{4,})"
     r"|\b([A-Z]{2,5}20\d{2}\d{5,})(?:nolu)?\b"
     r"|\b(20\d{2}\d{5,})(?=\s+(?:nakliye|fatura|ft)\b)",
+    re.IGNORECASE,
+)
+INVOICE_PHRASE_SHORTEN_RE = re.compile(
+    r"\b(\d{1,6})\s*nolu\s*fatura(?:\s*[öoÖO]demesi)?\b",
     re.IGNORECASE,
 )
 STAR_SEPARATOR_RE = re.compile(r"(?<!\*)\*(?!\*)")
@@ -228,9 +236,10 @@ def strip_counterpart_noise(text: str, *, own_company_name: str = "") -> str:
     if own_company_name:
         cleaned = _strip_own_company_phrase(cleaned, own_company_name)
     cleaned = UNIVERSAL_NUMBER_RE.sub(" ", cleaned)
+    cleaned = INVOICE_PHRASE_SHORTEN_RE.sub(r"F.\1", cleaned)
     cleaned = UNIVERSAL_FILLER_PHRASES_RE.sub(" ", cleaned)
-    cleaned = re.sub(r"(?<!\d)\.(?!\d)", " ", cleaned)
-    result = re.sub(r"\s+", " ", cleaned).strip(" -|,.:/()")
+    cleaned = re.sub(r"(?<![\d.])\.(?!\d|\.)", " ", cleaned)
+    result = strip_edge_punct(re.sub(r"\s+", " ", cleaned).strip(" |()"))
     if inv_ref and inv_ref.lower() not in result.lower():
         return f"{result} {inv_ref}".strip() if result else inv_ref
     return result
