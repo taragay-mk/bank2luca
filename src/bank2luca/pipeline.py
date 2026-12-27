@@ -797,6 +797,7 @@ def run_statement_pipeline(
     cross_statement_index: CrossStatementIndex | None = None,
     preloaded_rows: list[StatementRow] | None = None,
     preloaded_warnings: Sequence[str] = (),
+    chart: ChartOfAccounts | None = None,
 ) -> PipelineResult:
     """Tek ekstreyi işler; `dry_run=True` iken diske hiçbir dosya yazmaz."""
     start_ts = time.perf_counter()
@@ -820,7 +821,8 @@ def run_statement_pipeline(
             statement_path, profile.name, clean_bank_code, luca_path, review_path
         )
 
-    chart, _ = load_or_refresh_chart(workspace, chart_path=chart_path, persist=not dry_run)
+    if chart is None:
+        chart, _ = load_or_refresh_chart(workspace, chart_path=chart_path, persist=not dry_run)
     warnings: list[str] = list(preloaded_warnings)
     if len(chart) > 0 and not chart.is_valid_code(clean_bank_code):
         warnings.append(
