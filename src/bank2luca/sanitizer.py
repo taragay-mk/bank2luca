@@ -10,7 +10,6 @@ from typing import Any
 from bank2luca.bank_registry import strip_intermediary_bank_names
 from bank2luca.models import BANK_FEE_RULE_IDS, VIRMAN_RULE_IDS
 from bank2luca.normalization import (
-    IBAN_RE,
     TOXIC_PHRASES_RE,
     extract_ibans,
     strip_counterpart_noise,
@@ -55,44 +54,6 @@ PARTICIPATION_LEHDAR_RE = re.compile(
     re.IGNORECASE,
 )
 FAST_GELEN_RE = re.compile(r"fast\s+gelen\s*[-:]\s*([^,;|/]+)", re.IGNORECASE)
-LEAD_NOISE_RE = re.compile(
-    r"^(?:\d{2}[./]\d{2}[./]\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?\s+"
-    r"|\d{6,}\s+sorgu\s+no['’]?lu\s+|tarihli\s+|sorgu\s+no['’]?lu\s+|no['’]?lu\s+)+",
-    re.IGNORECASE,
-)
-DATE_TIME_NOISE_RE = re.compile(
-    r"\b\d{2}[./]\d{2}[./]\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?\b"
-    r"|\b\d{2}:\d{2}(?::\d{2})?\b"
-    r"|\b\d+\s*(?:sorgu|referans|ref)\s*no['’]?lu\b",
-    re.IGNORECASE,
-)
-# Etiketli gürültü kalıpları (luca-bank-csv `remove_noise` paritesi)
-_VN_RE = re.compile(
-    r"(?:\.|\s|^)(?:V\.?N\.?|VKN|TCKN)\s*:?\s*\d{10,11}(?=\s|[.,\-)/]|$)",
-    re.IGNORECASE,
-)
-_VD_RE = re.compile(
-    r"(?:\.|\s|^)(?:V\.?D\.?)\s*:\s*[^.,;\-\r\n]+?"
-    r"(?=\s*(?:\.?\s*(?:V\.?N\.?|VKN|Sorgu|Ref|TR\d)|[.,;\-]|$))",
-    re.IGNORECASE,
-)
-_QUERY_NO_RE = re.compile(
-    r"(?:Sorgu\s*(?:No|Numaras[ıi])?|Ref(?:erans)?\s*(?:No|Numaras[ıi])?|"
-    r"Fi[şs]\s*No|M[üu][şs]teri\s*No)\s*:?\s*[A-Za-z0-9\-/]+",
-    re.IGNORECASE,
-)
-_BRANCH_LABEL_RE = re.compile(
-    r"(?:^|[\s,.\-])(?:[ŞşSs]ube(?:\s+Ad[ıi])?|[ŞşSs][Bb]\.?)\s*:\s*[^.,;\-\r\n]+?"
-    r"(?=\s*(?:[.,;\-]|V\.?N\.?|V\.?D\.?|Sorgu|TR\d|$))",
-    re.IGNORECASE,
-)
-_BRANCH_SUFFIX_RE = re.compile(
-    r"(?<=\s)(?!A\.Ş\.|LTD\.|ŞTİ\.|TİCARET|SANAYİ|HOLDİNG|BANKASI)[A-ZÇĞİÖŞÜa-zçğıöşü0-9]+\s+"
-    r"(?:[ŞşSs][Uu][Bb][Ee][Ss][İiIı]|[ŞşSs][Bb]\.)(?=\s|[.,\-)/]|$)"
-)
-_EMPTY_PARENS_RE = re.compile(r"\(\s*\)")
-_ORPHAN_DASH_RE = re.compile(r"(?:\s*-\s*){2,}")
-_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,.;:])")
 
 _PERIOD_RE = re.compile(
     r"\b("
@@ -105,15 +66,8 @@ _PERIOD_RE = re.compile(
     re.IGNORECASE,
 )
 
-_SALARY_KEYWORDS = (
-    "maas",
-    "ucret odemesi",
-    "personel odemesi",
-)
-_REFUND_ESCROW_KEYWORDS = (
-    "iade almak uzere",
-    "emanet olarak gonderilen",
-)
+_SALARY_KEYWORDS = ("maas", "ucret odemesi", "personel odemesi")
+_REFUND_ESCROW_KEYWORDS = ("iade almak uzere", "emanet olarak gonderilen")
 _SWIFT_KEYWORDS = ("swift", "ihracat bedeli", "ihracat bedel")
 _VIRMAN_KEYWORDS = ("para isteme virman", "virman")
 _POS_KEYWORDS = (
@@ -139,19 +93,6 @@ FX_DEAL_KEYWORD_RE = re.compile(
     re.IGNORECASE,
 )
 
-ABBREVIATIONS: tuple[tuple[str, str], ...] = (
-    ("ANONİM ŞİRKETİ", "A.Ş."),
-    ("ANONIM SIRKETI", "A.Ş."),
-    ("LİMİTED ŞİRKETİ", "LTD. ŞTİ."),
-    ("LIMITED SIRKETI", "LTD. ŞTİ."),
-    ("YETKİLENDİRİLMİŞ", "YETK."),
-    ("TİCARET", "TİC."),
-    ("SANAYİ", "SAN."),
-    ("İNŞAAT", "İNŞ."),
-    ("HİZMETLERİ", "HİZM."),
-    ("OTOMOTİV", "OTO."),
-)
-
 DEFAULT_MAX_DESCRIPTION_LEN = MAX_DESCRIPTION_LENGTH
 
 
@@ -159,26 +100,12 @@ def strip_toxic_phrases(text: str) -> str:
     """`cari hesaba mahsuben` gibi eşleştirme gürültüsü yaratan toksik kalıpları temizler."""
     if not text:
         return ""
-    cleaned = TOXIC_PHRASES_RE.sub(" ", text)
-    return strip_edge_punct(MULTI_SPACE_RE.sub(" ", cleaned))
+    return strip_edge_punct(MULTI_SPACE_RE.sub(" ", TOXIC_PHRASES_RE.sub(" ", text)))
 
 
 def remove_noise(text: str) -> str:
-    """IBAN, V.D./V.N./VKN/TCKN, Sorgu/Ref/Fiş/Müşteri No, şube ve yetim ayırıcıları siler."""
-    cleaned = IBAN_RE.sub(" ", text)
-    cleaned = _VD_RE.sub(" ", cleaned)
-    cleaned = _VN_RE.sub(" ", cleaned)
-    cleaned = _QUERY_NO_RE.sub(" ", cleaned)
-    cleaned = _BRANCH_LABEL_RE.sub(" ", cleaned)
-    cleaned = _BRANCH_SUFFIX_RE.sub(" ", cleaned)
-    cleaned = _EMPTY_PARENS_RE.sub(" ", cleaned)
-    cleaned = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", cleaned)
-    cleaned = _ORPHAN_DASH_RE.sub(" - ", cleaned)
-    cleaned = MULTI_SPACE_RE.sub(" ", cleaned)
-    cleaned = strip_edge_punct(cleaned)
-    cleaned = re.sub(r"[,:]\s*-", " -", cleaned)
-    cleaned = re.sub(r"-\s*[,.:]", "- ", cleaned)
-    return strip_edge_punct(MULTI_SPACE_RE.sub(" ", cleaned))
+    """Tek doğruluk kaynağı `strip_counterpart_noise` için ince sarmalayıcı."""
+    return strip_counterpart_noise(text)
 
 
 def extract_exchange_rate(text: str) -> tuple[str | None, Decimal | None]:
@@ -241,21 +168,10 @@ def _same_entity(candidate: str, own_company: str) -> bool:
     return overlap >= 2 or (overlap / min(len(c_tokens), len(o_tokens))) >= 0.75
 
 
-def _apply_abbreviations(text: str) -> str:
-    result = text
-    for long_form, short_form in ABBREVIATIONS:
-        result = re.sub(re.escape(long_form), short_form, result, flags=re.IGNORECASE)
-    return result
-
-
 def _clean_party_name(raw: str) -> str:
     cleaned = sanitize_text(raw)
-    cleaned = DATE_TIME_NOISE_RE.sub(" ", cleaned)
     cleaned = strip_intermediary_bank_names(cleaned)
-    cleaned = LEAD_NOISE_RE.sub("", cleaned.strip())
-    cleaned = re.sub(r"\b(?:no['’]?lu|taraf[ıi]na|hesab[ıi]na|tarihli)\b", " ", cleaned, flags=re.I)
-    cleaned = _apply_abbreviations(cleaned)
-    cleaned = remove_noise(cleaned)
+    cleaned = strip_counterpart_noise(cleaned)
     return strip_edge_punct(sanitize_text(cleaned))
 
 
@@ -275,6 +191,19 @@ def is_self_transfer_description(text: str, own_company: str = "") -> bool:
             _clean_party_name(lehdar_m.group(1)), own_company
         )
     return False
+
+
+def _pick_counterparty(sender: str, receiver: str, own_company: str, direction: str) -> str:
+    if own_company:
+        if (
+            _same_entity(sender, own_company)
+            and receiver
+            and not _same_entity(receiver, own_company)
+        ):
+            return receiver
+        if _same_entity(receiver, own_company) and sender and not _same_entity(sender, own_company):
+            return sender
+    return sender if direction == "in" else (receiver or sender)
 
 
 def extract_transfer_parties(
@@ -338,19 +267,6 @@ def extract_transfer_parties(
     return "", ""
 
 
-def _pick_counterparty(sender: str, receiver: str, own_company: str, direction: str) -> str:
-    if own_company:
-        if (
-            _same_entity(sender, own_company)
-            and receiver
-            and not _same_entity(receiver, own_company)
-        ):
-            return receiver
-        if _same_entity(receiver, own_company) and sender and not _same_entity(sender, own_company):
-            return sender
-    return sender if direction == "in" else (receiver or sender)
-
-
 def build_clean_description(
     text: str,
     *,
@@ -400,8 +316,6 @@ def _select_standardized_body(
     fallback_clean: str,
     *,
     party: str,
-    direction: str,
-    fx_rate: str | None,
     rule_id: str,
 ) -> str:
     without_fx, _ = extract_fx_rate_clause(raw_text)
@@ -422,9 +336,7 @@ def _select_standardized_body(
         return f"{party} - {suffix}" if party else suffix
     if any(kw in folded for kw in _SWIFT_KEYWORDS):
         return f"{party} - Swift" if party else "Swift"
-    if fallback_clean:
-        return fallback_clean
-    return party
+    return fallback_clean or party
 
 
 def format_standardized_description(
@@ -438,6 +350,7 @@ def format_standardized_description(
     max_len: int = MAX_DESCRIPTION_LENGTH,
 ) -> str:
     """Luca fiş satırı için SQL/e-Defter güvenli, şablonlu ve ≤99 krk açıklama üretir."""
+    del direction
     raw = raw_description or ""
     source_for_fx = raw if FX_RATE_CLAUSE_RE.search(raw) else sanitized_description
     fx_rate, _ = extract_exchange_rate(source_for_fx)
@@ -451,8 +364,6 @@ def format_standardized_description(
         raw,
         base_clean,
         party=party,
-        direction=direction,
-        fx_rate=fx_rate,
         rule_id=rule_id,
     )
     return truncate_with_fx(body, max_len=max_len, fx_rate=fx_rate, suffix=suffix)
@@ -467,10 +378,8 @@ def sanitize_description(
     if not text:
         return ""
     cleaned = sanitize_text(text)
-    cleaned = strip_toxic_phrases(cleaned)
     without_fx, fx_rate = extract_fx_rate_clause(cleaned)
-    cleaned = _apply_abbreviations(without_fx)
-    cleaned = remove_noise(cleaned) if strip_iban else strip_edge_punct(cleaned)
+    cleaned = strip_counterpart_noise(without_fx) if strip_iban else strip_edge_punct(without_fx)
     cleaned = sanitize_text(cleaned)
     return truncate_with_fx(cleaned, max_len=max_len, fx_rate=fx_rate)
 
