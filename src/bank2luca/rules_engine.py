@@ -26,11 +26,14 @@ from bank2luca.accounting_rules import (
     match_self_company_virman,
     parse_ks_amount,
     pick_comm_770_from_chart,
+    pick_payroll_335_account,
     pick_pos_108_from_chart,
+    pick_withholding_193_account,
     resolve_akpos_accounts,
 )
 from bank2luca.assets import load_default_rules_data
 from bank2luca.chart import ChartOfAccounts
+from bank2luca.memory import MemoryStore
 from bank2luca.models import UNMATCHED_FALLBACK_CODE, MatchDecision, Rule, StatementRow
 from bank2luca.tabular import fold_turkish, parse_turkish_decimal
 
@@ -53,6 +56,8 @@ __all__ = [
     "match_generic_accounting_rule",
     "match_self_company_virman",
     "parse_ks_amount",
+    "pick_payroll_335_account",
+    "pick_withholding_193_account",
     "resolve_akpos_accounts",
 ]
 
@@ -139,23 +144,50 @@ def _rule_matches_text(folded_text: str, raw_text: str, rule: Rule) -> bool:
 def _resolve_rule_account(
     rule: Rule,
     chart: ChartOfAccounts | None,
-) -> tuple[str, str, bool]:
+    *,
+    bank_account_code: str = "",
+    description_text: str = "",
+    memory: MemoryStore | None = None,
+) -> tuple[str, str, bool, bool, str]:
     """Kural için sabit kodu veya mizan üzerinden güvenli rol tabanlı açık hesabı döndürür."""
     if rule.account_code:
         acc_name = chart.name_of(rule.account_code) if chart is not None else ""
-        return rule.account_code, acc_name, True
+        return rule.account_code, acc_name, True, rule.review_required, ""
     if chart is None or len(chart) == 0 or not rule.account_prefix:
-        return UNMATCHED_FALLBACK_CODE, "", False
+        return UNMATCHED_FALLBACK_CODE, "", False, True, ""
     if rule.role == "bank_fee" and rule.account_prefix == "770":
         code = pick_comm_770_from_chart(chart)
-        return (code, chart.name_of(code), True) if code else (UNMATCHED_FALLBACK_CODE, "", False)
+        if code:
+            return code, chart.name_of(code), True, rule.review_required, ""
+        return UNMATCHED_FALLBACK_CODE, "", False, True, ""
     if rule.role == "pos" and rule.account_prefix == "108":
         code = pick_pos_108_from_chart(chart)
-        return (code, chart.name_of(code), True) if code else (UNMATCHED_FALLBACK_CODE, "", False)
+        if code:
+            return code, chart.name_of(code), True, rule.review_required, ""
+        return UNMATCHED_FALLBACK_CODE, "", False, True, ""
+    if rule.role == "withholding_tax" and rule.account_prefix == "193":
+        acc = pick_withholding_193_account(
+            chart,
+            bank_account_code=bank_account_code,
+            description_text=description_text,
+            memory=memory,
+        )
+        if acc is not None:
+            return acc.code, acc.name, True, rule.review_required, ""
+        return UNMATCHED_FALLBACK_CODE, "", False, True, ""
+    if rule.role == "payroll" and rule.account_prefix == "335":
+        acc, needs_review, note = pick_payroll_335_account(
+            chart,
+            description_text=description_text,
+            memory=memory,
+        )
+        if acc is not None:
+            return acc.code, acc.name, True, (rule.review_required or needs_review), note
+        return UNMATCHED_FALLBACK_CODE, "", False, True, ""
     leaf = find_unique_leaf(chart, rule.account_prefix, lambda _a: True)
     if leaf is not None:
-        return leaf.code, leaf.name, True
-    return UNMATCHED_FALLBACK_CODE, "", False
+        return leaf.code, leaf.name, True, rule.review_required, ""
+    return UNMATCHED_FALLBACK_CODE, "", False, True, ""
 
 
 class RulesEngine:
@@ -173,6 +205,9 @@ class RulesEngine:
         self,
         row: StatementRow,
         chart: ChartOfAccounts | None = None,
+        *,
+        bank_account_code: str = "",
+        memory: MemoryStore | None = None,
     ) -> MatchDecision | None:
         """İlk eşleşen kuralı `MatchDecision` olarak döndürür; yoksa `None`."""
         raw_text = f"{row.counterparty} {row.description} {row.sanitized_description}".strip()
@@ -186,15 +221,24 @@ class RulesEngine:
                 continue
             if not _rule_matches_text(folded, raw_text, rule):
                 continue
-            code, acc_name, resolved = _resolve_rule_account(rule, chart)
+            code, acc_name, resolved, needs_review, extra_note = _resolve_rule_account(
+                rule,
+                chart,
+                bank_account_code=bank_account_code,
+                description_text=raw_text,
+                memory=memory,
+            )
             if resolved:
+                reason = f"Kural eşleşti: {rule.name}"
+                if extra_note:
+                    reason = f"{reason} ({extra_note})"
                 return MatchDecision(
                     account_code=code,
                     account_name=acc_name,
                     source="rule",
                     confidence=rule.confidence,
-                    reason=f"Kural eşleşti: {rule.name}",
-                    review_required=rule.review_required,
+                    reason=reason,
+                    review_required=needs_review,
                     rule_id=rule.rule_id,
                 )
             if rule.role == "virman":

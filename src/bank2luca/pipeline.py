@@ -397,9 +397,15 @@ def _classify_row(
         chart,
         bank_account_code=bank_account_code,
         opposite_102_code=opposite_102_code,
+        memory=memory,
     )
     if decision is None:
-        cand_rule = rules_engine.match(row, chart=chart)
+        cand_rule = rules_engine.match(
+            row,
+            chart=chart,
+            bank_account_code=bank_account_code,
+            memory=memory,
+        )
         if cand_rule is not None and cand_rule.account_code not in closed_codes:
             if cand_rule.source == "unmatched":
                 unresolved_rule_fallback = cand_rule
