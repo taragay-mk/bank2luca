@@ -13,6 +13,8 @@ from typing import Any
 
 from openpyxl import load_workbook
 
+from bank2luca.text_safety import clean_doc_no
+
 TURKISH_FOLD_MAP = str.maketrans(
     {
         "ç": "c",
@@ -175,17 +177,8 @@ def format_turkish_decimal(value: Decimal, places: int = 2) -> str:
 
 
 def clean_reference(value: Any) -> str:
-    """Evrak/referans numarasındaki bilimsel gösterim veya `.0` ekini temizler."""
-    if value is None:
-        return ""
-    if isinstance(value, float):
-        if value.is_integer():
-            return str(int(value))
-        return format(value, "f").rstrip("0").rstrip(".")
-    text = str(value).replace("\xa0", " ").strip()
-    if text.endswith(".0") and text[:-2].isdigit():
-        return text[:-2]
-    return text
+    """Evrak/referans numarasını bilimsel gösterim, `.0` ve SQL/XML eklerinden arındırır."""
+    return clean_doc_no(value)
 
 
 def detect_csv_encoding(path: Path, preferred: str = "utf-8-sig") -> str:
