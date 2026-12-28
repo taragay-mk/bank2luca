@@ -74,10 +74,17 @@ uv run bank2luca import hafiza_yedek.json
 | `assets.py` | `resources.files("bank2luca")` ile gömülü TOML varlıklarını okur |
 | `bank_registry.py` | 2026 TCMB 70 bankalık merkezi kayıt defteri (`code`, `IBAN`, alias, soyma) |
 | `normalization.py` | Ortak Türkçe unvan/kısaltma genişletme, IBAN, toksik ifade ve hesap soneki çıkarıcıları |
+| `text_safety.py` | SQL/e-Defter güvenli metin temizliği, `cp1254` uyumu ve kur korumalı kırpma |
+| `safe_xml.py` | DTD/ENTITY engelli güvenli XML ayrıştırma ve 64 MiB boyut sınırlı ZIP okuma |
 | `tabular.py` | Tarih, Türkçe `Decimal`, `safe_cell`, CSV (`utf-8-sig`/`cp1254` + mojibake) ve XLSX okuma |
 | `models.py` | Veri modelleri ve `UNMATCHED_FALLBACK_CODE` (`999.99.999`) |
-| `sanitizer.py` | Açıklama ön temizliği, karşı taraf çıkarımı, FX detay ve döviz kuru koruma |
-| `rules_engine.py` | Rol bazlı TOML kural motoru + vadeli, kredi, kart, AKPOS, masraf ve virman kuralları |
+| `sanitizer.py` | Açıklama ön temizliği, gönderen/alıcı ve karşı taraf çıkarımı, FX detay ve şablonlu etiket |
+| `virman_rules.py` | Alıcı=gönderici şirket içi `102↔102` virman, TCMB banka kodu ve döviz alım/satım kuralları |
+| `virman_index.py` | İki turlu çapraz ekstre/defter virman indeksi ve mükerrer kayıt takibi |
+| `reversal_pairs.py` | Aynı tarih/tutarlı ters işlem ve iade çifti ön-elemesi |
+| `bank_account_selectors.py` | Masraf, POS, stopaj, faiz ve maaş için mizan tabanlı hesap seçicileri |
+| `accounting_rules.py` | Vadeli, kredi, kart, icra, harç, AKPOS ve genel muhasebe kuralları |
+| `rules_engine.py` | Rol bazlı TOML kural motoru |
 | `chart.py` | Luca Mizan yükleme, yaprak-hesap zorunluluğu, döviz uyumu ve `102.*` / cari eşleştirme |
 | `memory.py` | JSON karşı hesap hafızası, kalıcı `bank_map` ve SHA-256 `ingested_files` takibi |
 | `journal_learner.py` | GİB e-Defter XML/ZIP (bellekten) ve Luca Yevmiye XLSX öğrenimi |
@@ -87,6 +94,7 @@ uv run bank2luca import hafiza_yedek.json
 | `pdf_reader.py` | `pdfplumber` koordinat tabanlı dijital PDF okuyucu ve yürüyen bakiye kapısı |
 | `tcmb.py` | Stdlib TCMB günlük XML kur istemcisi, disk önbelleği ve devre kesici |
 | `llm_client.py` | Ollama `/api/tags` keşfi, `think: false`, token telemetrisi ve circuit-breaker |
+| `llm_guards.py` | Post-LLM deterministik güvenlik filtreleri (ana hesap, çapraz banka, sıkı cari eşleşme) |
 | `luca_writer.py` | 14 sütun (A:N) `MF` fiş yazıcı (400 satır sınırı, döviz/AKPOS) ve `Inceleme_Raporu` |
 | `workspace.py` | Çalışma dizini yolları ve profil yönetimi |
 | `pipeline.py` | İki turlu çapraz virman, ters işlem/iade çiftleri, post-LLM güvenlik ve kalite alarmı |
@@ -101,4 +109,8 @@ uv run ruff format --check .
 uv run pytest -v
 ```
 
-Taşınabilirlik ayrıntıları için [docs/PORTABILITY.md](docs/PORTABILITY.md) dosyasına bakın.
+Taşınabilirlik ayrıntıları için [docs/PORTABILITY.md](docs/PORTABILITY.md), katkı rehberi için [CONTRIBUTING.md](CONTRIBUTING.md), güvenlik politikası için [SECURITY.md](SECURITY.md) dosyalarına bakın.
+
+## Lisans
+
+[MIT](LICENSE) — Copyright (c) 2026 Ahmetcan Tekince.
