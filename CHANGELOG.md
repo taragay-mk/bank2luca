@@ -2,12 +2,12 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-28
 
 ### Added
 - Add MIT `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, PR/issue templates, and `pyproject.toml` license/URL metadata (#13).
 - Add zero-dependency `src/bank2luca/safe_xml.py` (`parse_safe_xml`, `read_zip_member_capped`) and `tests/test_security_hardening.py` (#14).
-- Add Dependabot config and expand CI test matrix to Python 3.11/3.13 (Ubuntu) and Python 3.12 (Windows).
+- Add Dependabot config and expand CI test matrix to Python 3.11/3.13 (Ubuntu) and Python 3.12 (Windows) (#15).
 
 ### Security & Fixes
 - Anonymize realistic-looking test fixtures (including a mod-97-valid IBAN) (#13).
@@ -15,7 +15,7 @@ All notable changes to `bank2luca` are documented in this file.
 - Validate `https://` scheme in `default_tcmb_fetch()`, pass versioned `User-Agent`, resolve absolute `ollama` binary path, add LibreOffice `timeout=60`, block path traversal in `init_profile_file()`, make `memory.export_to()` atomic, validate `memory.import_from()` counts, and replace production `assert` in `journal_learner.py` (#14).
 
 ### Documentation
-- Sync `README.md` module table and `docs/PORTABILITY.md` (all 9 builtin profiles, `--no-llm`).
+- Sync `README.md` module table and `docs/PORTABILITY.md` (all 9 builtin profiles, `--no-llm`) (#15).
 
 ## [0.4.0] - 2026-12-28
 
