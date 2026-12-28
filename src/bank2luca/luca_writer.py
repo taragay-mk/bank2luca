@@ -11,14 +11,13 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from bank2luca.models import (
-    TWO_DP,
     UNMATCHED_FALLBACK_CODE,
     MatchDecision,
     StatementRow,
     VoucherLine,
 )
 from bank2luca.sanitizer import format_standardized_description
-from bank2luca.tabular import fold_turkish, safe_cell
+from bank2luca.tabular import fold_turkish, quantize_money, safe_cell
 from bank2luca.text_safety import clean_doc_no
 
 LUCA_HEADERS: tuple[str, ...] = (
@@ -71,11 +70,6 @@ FX_EXCHANGE_MARKERS = (
 HEADER_FILL = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
 HEADER_FONT = Font(color="FFFFFF", bold=True)
 WARN_FILL = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")
-
-
-def quantize_money(value: Decimal) -> Decimal:
-    """Tutarı 2 ondalık haneye yuvarlar."""
-    return value.quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
 
 def quantize_rate(value: Decimal) -> Decimal:

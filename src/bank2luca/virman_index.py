@@ -12,7 +12,6 @@ from typing import Literal
 
 from bank2luca.booked_ledger import BookedEntry, BookedLedgerIndex, load_prior_luca_outputs
 from bank2luca.chart import ChartOfAccounts
-from bank2luca.luca_writer import quantize_money
 from bank2luca.models import (
     FX_TL_TOLERANCE,
     UNMATCHED_FALLBACK_CODE,
@@ -22,6 +21,7 @@ from bank2luca.models import (
     resolve_row_tl_amount,
 )
 from bank2luca.sanitizer import normalize_matching_key
+from bank2luca.tabular import quantize_money
 
 FX_LEDGER_REL_TOLERANCE = Decimal("0.03")
 

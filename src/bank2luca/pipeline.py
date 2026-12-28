@@ -10,7 +10,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from bank2luca.booked_ledger import BookedLedgerIndex
+from bank2luca.booked_ledger import PRIOR_OUTPUT_BOOKED_REASON, BookedLedgerIndex
 from bank2luca.chart import ChartOfAccounts
 from bank2luca.llm_client import OllamaClient
 from bank2luca.llm_guards import validate_post_llm_decision, violates_cari_name_match
@@ -681,17 +681,22 @@ def _partition_booked_rows(
     booked_ledger: BookedLedgerIndex | None,
     *,
     include_booked: bool,
-) -> tuple[list[StatementRow], list[tuple[StatementRow, MatchDecision]]]:
+) -> tuple[list[StatementRow], list[tuple[StatementRow, MatchDecision]], dict[int, str]]:
     if booked_ledger is None or include_booked:
-        return rows, []
+        return rows, [], {}
+    matched_map, ambiguous_map = booked_ledger.resolve_booked_matches(bank_account_code, rows)
     pending: list[StatementRow] = []
     booked_decisions: list[tuple[StatementRow, MatchDecision]] = []
-    for row in rows:
-        hit = booked_ledger.consume(bank_account_code, row)
+    ambiguous_reasons: dict[int, str] = {}
+    for idx, row in enumerate(rows):
+        hit = matched_map.get(idx)
         if hit is None:
             pending.append(row)
+            if idx in ambiguous_map:
+                ambiguous_reasons[row.row_index] = ambiguous_map[idx]
             continue
         label = f"Fiş No: {hit.entry_no}" if hit.entry_no else hit.source_file
+        prefix = PRIOR_OUTPUT_BOOKED_REASON if hit.is_prior_output else "Güncel defterde mevcut"
         booked_decisions.append(
             (
                 row,
@@ -700,13 +705,42 @@ def _partition_booked_rows(
                     account_name="",
                     source="booked",
                     confidence=1.0,
-                    reason=f"Güncel defterde mevcut — atlandı ({label})",
+                    reason=f"{prefix} — atlandı ({label})",
                     review_required=False,
                     rule_id="booked_ledger",
                 ),
             )
         )
-    return pending, booked_decisions
+    return pending, booked_decisions, ambiguous_reasons
+
+
+def _apply_ambiguous_booked_flags(
+    decisions: list[tuple[StatementRow, MatchDecision]],
+    ambiguous_reasons: dict[int, str],
+) -> list[tuple[StatementRow, MatchDecision]]:
+    if not ambiguous_reasons:
+        return decisions
+    updated: list[tuple[StatementRow, MatchDecision]] = []
+    for row, decision in decisions:
+        note = ambiguous_reasons.get(row.row_index)
+        if note is None:
+            updated.append((row, decision))
+            continue
+        updated.append(
+            (
+                row,
+                MatchDecision(
+                    account_code=decision.account_code,
+                    account_name=decision.account_name,
+                    source=decision.source,
+                    confidence=decision.confidence,
+                    reason=_append_note(decision.reason, note),
+                    review_required=True,
+                    rule_id=decision.rule_id,
+                ),
+            )
+        )
+    return updated
 
 
 _UNSAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9çğıöşüÇĞİÖŞÜ_-]+")
@@ -882,16 +916,16 @@ def run_statement_pipeline(
         dry_run=dry_run,
         tcmb_client=tcmb_client,
     )
-    pending_rows, reversal_decisions = partition_reversal_pairs(
+    pending_rows, booked_decisions, ambiguous_reasons = _partition_booked_rows(
         rows,
-        clean_bank_code,
-        own_company_name=own_company_name,
-    )
-    pending_rows, booked_decisions = _partition_booked_rows(
-        pending_rows,
         clean_bank_code,
         booked_ledger,
         include_booked=include_booked,
+    )
+    pending_rows, reversal_decisions = partition_reversal_pairs(
+        pending_rows,
+        clean_bank_code,
+        own_company_name=own_company_name,
     )
     if llm_client is not None:
         llm_client.reset_stats()
@@ -918,6 +952,7 @@ def run_statement_pipeline(
         cross_statement_index=cross_statement_index,
         local_virman_tags=local_virman_tags,
     )
+    decisions = _apply_ambiguous_booked_flags(decisions, ambiguous_reasons)
     if llm_client is not None and llm_client.warning:
         warnings.append(llm_client.warning)
 

@@ -599,19 +599,24 @@ def _cmd_auto(args: argparse.Namespace) -> int:
     llm_client = _build_llm_client(args, own_company_name)
     tcmb_client = _build_tcmb_client(args, workspace, dry_run=dry_run)
     include_booked = bool(getattr(args, "include_booked", False))
+    force_flag = bool(getattr(args, "force", False))
+    prior_output_dir = workspace.output_dir if not force_flag else None
+    has_prior_outputs = prior_output_dir is not None and any(
+        p.is_file() and not p.name.startswith("~$") for p in prior_output_dir.glob("*_luca*.xlsx")
+    )
     booked_ledger = (
         BookedLedgerIndex.from_files(
             journal_files=discovered.journal_files,
             muavin_files=discovered.muavins,
             journal_cache=journal_cache,
             muavin_cache=muavin_cache,
+            prior_output_dir=prior_output_dir,
         )
-        if (discovered.journal_files or discovered.muavins)
+        if (discovered.journal_files or discovered.muavins or has_prior_outputs)
         else None
     )
     effective_rules_bundle = load_effective_rules_and_virman_tags(workspace.local_rules_path)
     virman_registry = IntraCompanyTransferRegistry()
-    force_flag = bool(getattr(args, "force", False))
     cross_index, parsed_cache = _build_auto_cross_index(
         active_statements,
         workspace,
@@ -688,12 +693,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     tcmb_client = _build_tcmb_client(args, workspace, dry_run=dry_run)
     include_booked = bool(getattr(args, "include_booked", False))
+    prior_output_dir = workspace.output_dir if not args.force else None
+    has_prior_outputs = prior_output_dir is not None and any(
+        p.is_file() and not p.name.startswith("~$") for p in prior_output_dir.glob("*_luca*.xlsx")
+    )
     booked_ledger = (
         BookedLedgerIndex.from_files(
             journal_files=discovered.journal_files,
             muavin_files=discovered.muavins,
+            prior_output_dir=prior_output_dir,
         )
-        if (discovered.journal_files or discovered.muavins)
+        if (discovered.journal_files or discovered.muavins or has_prior_outputs)
         else None
     )
     cross_index = build_cross_statement_index(

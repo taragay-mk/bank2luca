@@ -20,7 +20,6 @@ from bank2luca.journal_learner import (
     read_edefter_xml,
     read_edefter_zip,
 )
-from bank2luca.luca_writer import quantize_money
 from bank2luca.models import (
     FX_TL_TOLERANCE,
     VIRMAN_DAY_TOLERANCE,
@@ -28,6 +27,7 @@ from bank2luca.models import (
     StatementRow,
     resolve_row_tl_amount,
 )
+from bank2luca.normalization import extract_distinctive_tokens, tokens_match_fuzzy
 from bank2luca.tabular import (
     clean_reference,
     find_header_row,
@@ -35,8 +35,12 @@ from bank2luca.tabular import (
     map_header_indices,
     parse_date,
     parse_turkish_decimal,
+    quantize_money,
     read_xlsx_all_sheets,
 )
+
+AMBIGUOUS_BOOKED_REASON = "Aynı gün/tutarlı birden fazla işlem — defter eşleştirmesi belirsiz"
+PRIOR_OUTPUT_BOOKED_REASON = "Önceki bank2luca çıktısında mevcut"
 
 SUMMARY_ROW_MARKERS = (
     "devir",
@@ -72,21 +76,129 @@ class BookedEntry:
     amount_tl: Decimal
     entry_no: str = ""
     source_file: str = ""
+    description: str = ""
+    counter_account_name: str = ""
+    is_prior_output: bool = False
+    evrak_no: str = ""
+
+
+def _voucher_match_keys(entry: BookedEntry) -> tuple[tuple[date, str], ...]:
+    keys: list[tuple[date, str]] = []
+    for raw in (entry.evrak_no, entry.entry_no):
+        cleaned = raw.strip()
+        if cleaned:
+            keys.append((entry.entry_date, cleaned))
+    return tuple(keys)
+
+
+def _score_row_against_entry(row: StatementRow, entry: BookedEntry) -> int:
+    row_text = f"{row.counterparty} {row.sanitized_description or row.description}".strip()
+    entry_text = f"{entry.counter_account_name} {entry.description}".strip()
+    row_tokens = extract_distinctive_tokens(row_text)
+    entry_tokens = extract_distinctive_tokens(entry_text)
+    if not row_tokens or not entry_tokens:
+        return 0
+    score = 0
+    for rtok in row_tokens:
+        if rtok in entry_tokens:
+            score += 2
+        elif any(tokens_match_fuzzy(rtok, etok) for etok in entry_tokens):
+            score += 1
+    return score
+
+
+def _matching_indices(
+    bucket: Sequence[BookedEntry],
+    target_tl: Decimal,
+    *,
+    is_try: bool,
+    fx_tolerance: Decimal,
+) -> list[int]:
+    if is_try:
+        return [i for i, e in enumerate(bucket) if e.amount_tl == target_tl]
+    return [i for i, e in enumerate(bucket) if abs(e.amount_tl - target_tl) <= fx_tolerance]
+
+
+def _pick_unique_best_row(
+    row_indices: Sequence[int],
+    rows: Sequence[StatementRow],
+    entry: BookedEntry,
+) -> tuple[int, int] | None:
+    best_row: int | None = None
+    best_score = 0
+    tied = False
+    for r_idx in row_indices:
+        score = _score_row_against_entry(rows[r_idx], entry)
+        if score > best_score:
+            best_score = score
+            best_row = r_idx
+            tied = False
+        elif score == best_score and score > 0:
+            tied = True
+    if best_row is None or best_score <= 0 or tied:
+        return None
+    return best_row, best_score
+
+
+def _pick_unique_pair(
+    row_indices: Sequence[int],
+    rows: Sequence[StatementRow],
+    entries: Sequence[BookedEntry],
+) -> tuple[int, int] | None:
+    """En yüksek pozitif skorlu benzersiz `(row_idx, entry_local_idx)` çiftini bulur."""
+    best_pair: tuple[int, int] | None = None
+    best_score = 0
+    tied_rows: set[int] = set()
+    for e_pos, entry in enumerate(entries):
+        picked = _pick_unique_best_row(row_indices, rows, entry)
+        if picked is None:
+            continue
+        r_idx, score = picked
+        if score > best_score:
+            best_score = score
+            best_pair = (r_idx, e_pos)
+            tied_rows = {r_idx}
+        elif score == best_score:
+            tied_rows.add(r_idx)
+    if best_pair is None or len(tied_rows) > 1:
+        return None
+    return best_pair
 
 
 class BookedLedgerIndex:
-    """`(102_kodu, tarih, yön)` kovalarında 1-1 tüketimli (`multiset`) defter indeksi."""
+    """`(102_kodu, tarih, yön)` kovalarında tekilleştirilmiş 1-1 tüketimli defter indeksi."""
 
     def __init__(self) -> None:
         self._buckets: dict[tuple[str, date, str], list[BookedEntry]] = defaultdict(list)
+        self._prior_buckets: dict[tuple[str, date, str], list[BookedEntry]] = defaultdict(list)
+        self._auth_voucher_keys: set[tuple[date, str]] = set()
         self._counter_buckets: dict[tuple[str, date], list[BookedEntry]] = defaultdict(list)
-        self._total = 0
+
+    def _is_prior_imported(self, entry: BookedEntry) -> bool:
+        return any(k in self._auth_voucher_keys for k in _voucher_match_keys(entry))
+
+    def _unimported_prior(self, key: tuple[str, date, str]) -> list[BookedEntry]:
+        raw = self._prior_buckets.get(key)
+        if not raw:
+            return []
+        return [e for e in raw if not self._is_prior_imported(e)]
 
     def __len__(self) -> int:
-        return self._total
+        total = 0
+        all_keys = set(self._buckets) | set(self._prior_buckets)
+        for key in all_keys:
+            auth_counts: dict[Decimal, int] = defaultdict(int)
+            prior_counts: dict[Decimal, int] = defaultdict(int)
+            for e in self._buckets.get(key, ()):
+                auth_counts[e.amount_tl] += 1
+            for e in self._unimported_prior(key):
+                prior_counts[e.amount_tl] += 1
+            for amt in set(auth_counts) | set(prior_counts):
+                total += max(auth_counts[amt], prior_counts[amt])
+        return total
 
     def add_entry(self, entry: BookedEntry) -> bool:
-        """Geçerli bir `102.*` defter satırını indekse ekler."""
+        """Geçerli bir `102.*` defter satırını (yetkili veya önceki çıktı) indekse ekler."""
         code = entry.account_code.strip()
         amount = quantize_money(abs(entry.amount_tl))
         if not code.startswith("102") or amount <= Decimal("0.00"):
@@ -98,10 +210,39 @@ class BookedLedgerIndex:
             amount_tl=amount,
             entry_no=entry.entry_no.strip(),
             source_file=entry.source_file.strip(),
+            description=entry.description.strip(),
+            counter_account_name=entry.counter_account_name.strip(),
+            is_prior_output=entry.is_prior_output,
+            evrak_no=entry.evrak_no.strip(),
         )
-        self._buckets[(code, entry.entry_date, entry.direction)].append(normalized)
-        self._total += 1
+        key = (code, entry.entry_date, entry.direction)
+        if normalized.is_prior_output:
+            self._prior_buckets[key].append(normalized)
+        else:
+            self._buckets[key].append(normalized)
+            self._auth_voucher_keys.update(_voucher_match_keys(normalized))
         return True
+
+    def add_prior_output_entry(self, entry: BookedEntry) -> bool:
+        """Önceki `output/*_luca*.xlsx` kaydını `is_prior_output=True` olarak ekler."""
+        return self.add_entry(
+            BookedEntry(
+                account_code=entry.account_code,
+                entry_date=entry.entry_date,
+                direction=entry.direction,
+                amount_tl=entry.amount_tl,
+                entry_no=entry.entry_no,
+                source_file=entry.source_file,
+                description=entry.description,
+                counter_account_name=entry.counter_account_name,
+                is_prior_output=True,
+                evrak_no=entry.evrak_no,
+            )
+        )
+
+    def add_prior_output_entries(self, entries: Sequence[BookedEntry]) -> int:
+        """Önceki `output/*_luca*.xlsx` kayıtlarını toplu ekler."""
+        return sum(int(self.add_prior_output_entry(entry)) for entry in entries)
 
     def add_counter_entry(self, entry: BookedEntry) -> bool:
         """Grup toplamı eşleştirmesi için `102.*` dışı tekil defter bacağını ekler."""
@@ -117,9 +258,49 @@ class BookedLedgerIndex:
                 amount_tl=amount,
                 entry_no=entry.entry_no.strip(),
                 source_file=entry.source_file.strip(),
+                description=entry.description.strip(),
+                counter_account_name=entry.counter_account_name.strip(),
             )
         )
         return True
+
+    def _index_voucher_counter_names(
+        self,
+        entries: Sequence[JournalEntry],
+    ) -> dict[tuple[date, str], str]:
+        by_voucher: dict[tuple[date, str], list[str]] = defaultdict(list)
+        for item in entries:
+            code = item.account_code.strip()
+            if code and not code.startswith("102") and item.account_name.strip():
+                by_voucher[(item.entry_date, item.entry_no.strip())].append(
+                    item.account_name.strip()
+                )
+        return {k: " ".join(v) for k, v in by_voucher.items()}
+
+    def _add_single_journal_leg(
+        self,
+        item: JournalEntry,
+        *,
+        code: str,
+        direction: Literal["in", "out"],
+        amount: Decimal,
+        src: str,
+        counter_name: str,
+    ) -> int:
+        entry = BookedEntry(
+            account_code=code,
+            entry_date=item.entry_date,
+            direction=direction,
+            amount_tl=amount,
+            entry_no=item.entry_no,
+            source_file=src,
+            description=item.description,
+            counter_account_name=counter_name,
+        )
+        if not code.startswith("102"):
+            self.add_counter_entry(entry)
+            return 0
+        return int(self.add_entry(entry))
 
     def add_journal_entries(
         self,
@@ -128,61 +309,102 @@ class BookedLedgerIndex:
         source_file: str = "",
     ) -> int:
         """`JournalEntry` listesinden `102.*` (ve grup toplamı için diğer) bacakları ekler."""
+        counter_names = self._index_voucher_counter_names(entries)
         added = 0
         for item in entries:
             code = item.account_code.strip()
             if not code:
                 continue
             src = source_file or item.source
-            if not code.startswith("102"):
-                if item.debit > 0:
-                    self.add_counter_entry(
-                        BookedEntry(
-                            account_code=code,
-                            entry_date=item.entry_date,
-                            direction="in",
-                            amount_tl=item.debit,
-                            entry_no=item.entry_no,
-                            source_file=src,
-                        )
-                    )
-                if item.credit > 0:
-                    self.add_counter_entry(
-                        BookedEntry(
-                            account_code=code,
-                            entry_date=item.entry_date,
-                            direction="out",
-                            amount_tl=item.credit,
-                            entry_no=item.entry_no,
-                            source_file=src,
-                        )
-                    )
-                continue
+            c_name = counter_names.get((item.entry_date, item.entry_no.strip()), "")
             if item.debit > 0:
-                ok = self.add_entry(
-                    BookedEntry(
-                        account_code=code,
-                        entry_date=item.entry_date,
-                        direction="in",
-                        amount_tl=item.debit,
-                        entry_no=item.entry_no,
-                        source_file=src,
-                    )
+                added += self._add_single_journal_leg(
+                    item, code=code, direction="in", amount=item.debit, src=src, counter_name=c_name
                 )
-                added += int(ok)
             if item.credit > 0:
-                ok = self.add_entry(
-                    BookedEntry(
-                        account_code=code,
-                        entry_date=item.entry_date,
-                        direction="out",
-                        amount_tl=item.credit,
-                        entry_no=item.entry_no,
-                        source_file=src,
-                    )
+                added += self._add_single_journal_leg(
+                    item,
+                    code=code,
+                    direction="out",
+                    amount=item.credit,
+                    src=src,
+                    counter_name=c_name,
                 )
-                added += int(ok)
         return added
+
+    def _pop_overlapping_prior(
+        self,
+        key: tuple[str, date, str],
+        target_tl: Decimal,
+        *,
+        is_try: bool,
+        fx_tolerance: Decimal,
+        auth_count_before: int,
+    ) -> None:
+        raw_prior = self._prior_buckets.get(key)
+        if not raw_prior:
+            return
+        unimported = [
+            i
+            for i, e in enumerate(raw_prior)
+            if not self._is_prior_imported(e)
+            and (
+                e.amount_tl == target_tl if is_try else abs(e.amount_tl - target_tl) <= fx_tolerance
+            )
+        ]
+        if len(unimported) >= auth_count_before:
+            raw_prior.pop(unimported[0])
+
+    def _pop_from_bucket(
+        self,
+        key: tuple[str, date, str],
+        target_tl: Decimal,
+        *,
+        is_try: bool,
+        fx_tolerance: Decimal,
+        chosen_entry: BookedEntry | None = None,
+    ) -> BookedEntry | None:
+        auth_bucket = self._buckets.get(key) or []
+        auth_idxs = _matching_indices(
+            auth_bucket, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
+        )
+        if auth_idxs:
+            pop_idx = self._choose_entry_index(auth_bucket, auth_idxs, target_tl, chosen_entry)
+            hit = auth_bucket.pop(pop_idx)
+            self._pop_overlapping_prior(
+                key,
+                target_tl,
+                is_try=is_try,
+                fx_tolerance=fx_tolerance,
+                auth_count_before=len(auth_idxs),
+            )
+            return hit
+        raw_prior = self._prior_buckets.get(key) or []
+        prior_idxs = [
+            i
+            for i, e in enumerate(raw_prior)
+            if not self._is_prior_imported(e)
+            and (
+                e.amount_tl == target_tl if is_try else abs(e.amount_tl - target_tl) <= fx_tolerance
+            )
+        ]
+        if not prior_idxs:
+            return None
+        pop_idx = self._choose_entry_index(raw_prior, prior_idxs, target_tl, chosen_entry)
+        return raw_prior.pop(pop_idx)
+
+    @staticmethod
+    def _choose_entry_index(
+        bucket: Sequence[BookedEntry],
+        cand_idxs: Sequence[int],
+        target_tl: Decimal,
+        chosen_entry: BookedEntry | None,
+    ) -> int:
+        if chosen_entry is not None:
+            for idx in cand_idxs:
+                if bucket[idx] == chosen_entry:
+                    return idx
+        return min(cand_idxs, key=lambda idx: abs(bucket[idx].amount_tl - target_tl))
 
     def consume(
         self,
@@ -192,40 +414,129 @@ class BookedLedgerIndex:
         fx_tolerance: Decimal = FX_TL_TOLERANCE,
     ) -> BookedEntry | None:
         """Defterde eşleşen bir `102.*` kaydını 1-1 tüketip döndürür; yoksa `None`."""
-        code = bank_account_code.strip()
-        bucket = self._buckets.get((code, row.txn_date, row.direction))
-        if not bucket:
-            return None
-
+        key = (bank_account_code.strip(), row.txn_date, row.direction)
         curr = (row.currency or "TRY").upper()
         if curr == "TRY":
             target = quantize_money(row.abs_amount)
-            for idx, entry in enumerate(bucket):
-                if entry.amount_tl == target:
-                    self._total -= 1
-                    return bucket.pop(idx)
-            return None
-
+            return self._pop_from_bucket(key, target, is_try=True, fx_tolerance=fx_tolerance)
         tl_val = resolve_row_tl_amount(row)
         if tl_val is None or tl_val <= Decimal("0.00"):
             return None
-        best_idx: int | None = None
-        best_diff: Decimal | None = None
-        for idx, entry in enumerate(bucket):
-            diff = abs(entry.amount_tl - tl_val)
-            if diff <= fx_tolerance and (best_diff is None or diff < best_diff):
-                best_diff = diff
-                best_idx = idx
-        if best_idx is None:
-            return None
-        self._total -= 1
-        return bucket.pop(best_idx)
+        return self._pop_from_bucket(key, tl_val, is_try=False, fx_tolerance=fx_tolerance)
+
+    def _resolve_competing_group(
+        self,
+        key: tuple[str, date, str],
+        group_indices: list[int],
+        rows: Sequence[StatementRow],
+        target_tl: Decimal,
+        *,
+        is_try: bool,
+        fx_tolerance: Decimal,
+        matched: dict[int, BookedEntry],
+        ambiguous: dict[int, str],
+    ) -> None:
+        auth_bucket = self._buckets.get(key) or []
+        auth_cands = [
+            auth_bucket[i]
+            for i in _matching_indices(
+                auth_bucket, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
+            )
+        ]
+        prior_cands = [
+            e
+            for e in self._unimported_prior(key)
+            if (
+                e.amount_tl == target_tl if is_try else abs(e.amount_tl - target_tl) <= fx_tolerance
+            )
+        ]
+        slots = max(len(auth_cands), len(prior_cands))
+        if slots == 0:
+            return
+
+        remaining = list(group_indices)
+        if len(remaining) <= slots:
+            for r_idx in remaining:
+                hit = self._pop_from_bucket(
+                    key, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
+                )
+                if hit is not None:
+                    matched[r_idx] = hit
+            return
+
+        pool = list(auth_cands) if auth_cands else list(prior_cands)
+        used_slots = 0
+        while used_slots < slots and remaining:
+            active_pool = pool or [
+                e
+                for e in self._unimported_prior(key)
+                if (
+                    e.amount_tl == target_tl
+                    if is_try
+                    else abs(e.amount_tl - target_tl) <= fx_tolerance
+                )
+            ]
+            picked = _pick_unique_pair(remaining, rows, active_pool)
+            if picked is None:
+                for r_idx in remaining:
+                    ambiguous[r_idx] = AMBIGUOUS_BOOKED_REASON
+                return
+            r_idx, e_pos = picked
+            chosen = active_pool[e_pos]
+            hit = self._pop_from_bucket(
+                key,
+                target_tl,
+                is_try=is_try,
+                fx_tolerance=fx_tolerance,
+                chosen_entry=chosen,
+            )
+            if hit is not None:
+                matched[r_idx] = hit
+            remaining.remove(r_idx)
+            if active_pool is pool:
+                pool.pop(e_pos)
+            used_slots += 1
+
+    def resolve_booked_matches(
+        self,
+        bank_account_code: str,
+        rows: Sequence[StatementRow],
+        *,
+        fx_tolerance: Decimal = FX_TL_TOLERANCE,
+    ) -> tuple[dict[int, BookedEntry], dict[int, str]]:
+        """Toplu defter eşleştirmesi yapar; aynı gün/tutarlı belirsiz satırları işaretler."""
+        clean_code = bank_account_code.strip()
+        groups: dict[tuple[date, str, Decimal, bool], list[int]] = defaultdict(list)
+        for idx, row in enumerate(rows):
+            is_try = (row.currency or "TRY").upper() == "TRY"
+            tl_val = quantize_money(row.abs_amount) if is_try else resolve_row_tl_amount(row)
+            if tl_val is None or tl_val <= Decimal("0.00"):
+                continue
+            groups[(row.txn_date, row.direction, tl_val, is_try)].append(idx)
+
+        matched: dict[int, BookedEntry] = {}
+        ambiguous: dict[int, str] = {}
+        for (txn_date, direction, target_tl, is_try), group_indices in groups.items():
+            key = (clean_code, txn_date, direction)
+            self._resolve_competing_group(
+                key,
+                group_indices,
+                rows,
+                target_tl,
+                is_try=is_try,
+                fx_tolerance=fx_tolerance,
+                matched=matched,
+                ambiguous=ambiguous,
+            )
+        return matched, ambiguous
 
     def iter_entries(self) -> list[BookedEntry]:
-        """İndeksteki tüm `102.*` kayıtlarını liste olarak döndürür (çapraz virman için)."""
+        """İndeksteki yetkili ve henüz aktarılmamış önceki çıktı `102.*` kayıtlarını döndürür."""
         out: list[BookedEntry] = []
         for entries in self._buckets.values():
             out.extend(entries)
+        for key in self._prior_buckets:
+            out.extend(self._unimported_prior(key))
         return out
 
     def find_opposite_102_account(
@@ -390,8 +701,10 @@ class BookedLedgerIndex:
         muavin_files: Sequence[Path] = (),
         journal_cache: dict[Path, list[JournalEntry]] | None = None,
         muavin_cache: dict[Path, list[BookedEntry]] | None = None,
+        prior_output_dir: Path | None = None,
+        prior_output_entries: Sequence[BookedEntry] = (),
     ) -> BookedLedgerIndex:
-        """Öncelik sırasıyla (`e-Defter > Yevmiye XLSX > Muavin XLSX`) tekilleştirerek kurar."""
+        """Öncelik sırasıyla (`e-Defter > Yevmiye XLSX > Muavin XLSX`) + önceki çıktı kurar."""
         index = cls()
         edefter_files = [
             p for p in journal_files if p.is_file() and p.suffix.lower() in (".xml", ".zip")
@@ -404,6 +717,10 @@ class BookedLedgerIndex:
             yevmiye_files, covered_months, journal_cache=journal_cache
         )
         index._ingest_muavin_files(muavin_files, covered_months, muavin_cache=muavin_cache)
+        if prior_output_dir is not None:
+            index.add_prior_output_entries(load_prior_luca_outputs(prior_output_dir))
+        if prior_output_entries:
+            index.add_prior_output_entries(prior_output_entries)
         return index
 
 
@@ -451,12 +768,16 @@ def _build_muavin_entries(
     active_date: date | None,
     active_entry_no: str,
     source_file: str,
+    is_prior_output: bool = False,
 ) -> list[BookedEntry]:
     row_date = parse_date(_cell_at(row, mapping.get("entry_date"))) or active_date
     if row_date is None or not account_code.startswith("102"):
         return []
     raw_no = _cell_at(row, mapping.get("entry_no"))
     entry_no = clean_reference(raw_no) or active_entry_no
+    evrak_no = clean_reference(_cell_at(row, mapping.get("evrak_no")))
+    raw_desc = _cell_at(row, mapping.get("description"))
+    description = str(raw_desc).strip() if raw_desc is not None else ""
 
     debit = parse_turkish_decimal(_cell_at(row, mapping.get("debit")), Decimal("0.00"))
     credit = parse_turkish_decimal(_cell_at(row, mapping.get("credit")), Decimal("0.00"))
@@ -470,6 +791,9 @@ def _build_muavin_entries(
                 amount_tl=quantize_money(debit),
                 entry_no=entry_no,
                 source_file=source_file,
+                description=description,
+                is_prior_output=is_prior_output,
+                evrak_no=evrak_no,
             )
         )
     if credit and credit > 0:
@@ -481,6 +805,9 @@ def _build_muavin_entries(
                 amount_tl=quantize_money(credit),
                 entry_no=entry_no,
                 source_file=source_file,
+                description=description,
+                is_prior_output=is_prior_output,
+                evrak_no=evrak_no,
             )
         )
     return out
@@ -494,8 +821,10 @@ def parse_prior_luca_output_xlsx(path: Path) -> list[BookedEntry]:
         return []
     aliases = {
         "entry_no": ("fis no",),
+        "evrak_no": ("evrak no",),
         "entry_date": ("fis tarihi", "belge tarihi"),
         "account_code": ("hesap kodu",),
+        "description": ("detay aciklama", "fis aciklama"),
         "debit": ("borc tutari", "borc"),
         "credit": ("alacak tutari", "alacak"),
     }
@@ -526,6 +855,7 @@ def parse_prior_luca_output_xlsx(path: Path) -> list[BookedEntry]:
                     active_date=None,
                     active_entry_no="",
                     source_file=path.name,
+                    is_prior_output=True,
                 )
             )
     return entries
