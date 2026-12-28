@@ -111,6 +111,7 @@ def _summary_row_style(result: PipelineResult) -> str:
         return "bold red"
     needs_attention = (
         result.layer_counts.get("FALLBACK", 0) > 0
+        or result.review_count > 0
         or result.llm_calls >= 10
         or result.elapsed_seconds >= 60.0
     )

@@ -975,7 +975,9 @@ def run_statement_pipeline(
     matched = sum(1 for _, d in active_review_items if d.source != "unmatched")
     unmatched = len(active_review_items) - matched
     review_count = sum(
-        1 for _, d in active_review_items if d.review_required or d.source == "unmatched"
+        1
+        for _, d in [*active_review_items, *booked_decisions]
+        if d.review_required or d.source == "unmatched"
     )
     llm_used = sum(1 for _, d in active_review_items if d.source == "llm")
     layer_counts = compute_layer_counts(active_review_items)

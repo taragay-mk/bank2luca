@@ -42,6 +42,10 @@ from bank2luca.tabular import (
 AMBIGUOUS_BOOKED_REASON = (
     "Aynı gün/tutarlı belirsiz eşleşme — 1 kayıt atlandı, çift kayıt kontrolü gerekli"
 )
+UNCERTAIN_PRIOR_OVERLAP_REASON = (
+    "Defter ve önceki çıktı eşleştirilemedi (1 veya 2 işlem belirsiz) — "
+    "banka ekstresi ile kontrol gerekli"
+)
 PRIOR_OUTPUT_BOOKED_REASON = "Önceki bank2luca çıktısında mevcut"
 
 
@@ -135,13 +139,31 @@ def _pair_by_predicate(
                 break
 
 
-def _pair_prior_with_auth(
+def _has_uncertain_unpaired_overlap(
+    auth_toks: Sequence[set[str]],
+    prior_toks: Sequence[set[str]],
+    used_auth: set[int],
+    used_prior: set[int],
+) -> bool:
+    unpaired_auth = [i for i in range(len(auth_toks)) if i not in used_auth]
+    unpaired_prior = [i for i in range(len(prior_toks)) if i not in used_prior]
+    for a_idx in unpaired_auth:
+        for p_idx in unpaired_prior:
+            a_set = auth_toks[a_idx]
+            p_set = prior_toks[p_idx]
+            proven_distinct = bool(a_set) and bool(p_set) and not _tokens_overlap(a_set, p_set)
+            if not proven_distinct:
+                return True
+    return False
+
+
+def _pair_prior_with_auth_detailed(
     auth_entries: Sequence[BookedEntry],
     prior_entries: Sequence[BookedEntry],
-) -> tuple[dict[int, int], list[int]]:
-    """Prior kayıtları yalnızca aynı fiş no, ortak token veya çift-boş durumda eşler."""
+) -> tuple[dict[int, int], list[int], bool]:
+    """Prior kayıtları eşler; token çatışmasıyla ayrılamayan eşleşmemiş çiftleri işaretler."""
     if not auth_entries or not prior_entries:
-        return {}, list(range(len(prior_entries)))
+        return {}, list(range(len(prior_entries))), False
     auth_keys = [set(_scoped_voucher_keys(e)) for e in auth_entries]
     prior_keys = [set(_scoped_voucher_keys(e)) for e in prior_entries]
     auth_toks = [_entry_tokens(e) for e in auth_entries]
@@ -176,6 +198,16 @@ def _pair_prior_with_auth(
         lambda a_idx, _a, p_idx, _p: not auth_toks[a_idx] and not prior_toks[p_idx],
     )
     kept_prior = [i for i in range(len(prior_entries)) if i not in used_prior]
+    uncertain = _has_uncertain_unpaired_overlap(auth_toks, prior_toks, used_auth, used_prior)
+    return auth_to_prior, kept_prior, uncertain
+
+
+def _pair_prior_with_auth(
+    auth_entries: Sequence[BookedEntry],
+    prior_entries: Sequence[BookedEntry],
+) -> tuple[dict[int, int], list[int]]:
+    """Prior kayıtları yalnızca aynı fiş no, ortak token veya çift-boş durumda eşler."""
+    auth_to_prior, kept_prior, _ = _pair_prior_with_auth_detailed(auth_entries, prior_entries)
     return auth_to_prior, kept_prior
 
 
@@ -425,7 +457,7 @@ class BookedLedgerIndex:
         *,
         is_try: bool,
         fx_tolerance: Decimal,
-    ) -> tuple[list[int], list[int], dict[int, int], list[BookedEntry]]:
+    ) -> tuple[list[int], list[int], dict[int, int], list[BookedEntry], bool]:
         auth_bucket = self._buckets.get(key) or []
         prior_bucket = self._prior_buckets.get(key) or []
         auth_idxs = _matching_indices(
@@ -436,9 +468,11 @@ class BookedLedgerIndex:
         )
         auth_cands = [auth_bucket[i] for i in auth_idxs]
         prior_cands = [prior_bucket[i] for i in prior_idxs]
-        auth_to_prior, kept_prior = _pair_prior_with_auth(auth_cands, prior_cands)
+        auth_to_prior, kept_prior, uncertain = _pair_prior_with_auth_detailed(
+            auth_cands, prior_cands
+        )
         pool = [*auth_cands, *(prior_cands[i] for i in kept_prior)]
-        return auth_idxs, prior_idxs, auth_to_prior, pool
+        return auth_idxs, prior_idxs, auth_to_prior, pool, uncertain
 
     def _pop_from_bucket(
         self,
@@ -451,7 +485,7 @@ class BookedLedgerIndex:
     ) -> BookedEntry | None:
         auth_bucket = self._buckets.get(key) or []
         prior_bucket = self._prior_buckets.get(key) or []
-        auth_idxs, prior_idxs, auth_to_prior, pool = self._matching_effective_pool(
+        auth_idxs, prior_idxs, auth_to_prior, pool, _ = self._matching_effective_pool(
             key, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
         )
         if not pool:
@@ -489,6 +523,18 @@ class BookedLedgerIndex:
             return None
         return self._pop_from_bucket(key, tl_val, is_try=False, fx_tolerance=fx_tolerance)
 
+    @staticmethod
+    def _append_ambiguous(
+        ambiguous: dict[int, str],
+        r_idx: int,
+        note: str,
+    ) -> None:
+        existing = ambiguous.get(r_idx)
+        if existing and note not in existing:
+            ambiguous[r_idx] = f"{existing} | {note}"
+        elif not existing:
+            ambiguous[r_idx] = note
+
     def _consume_remaining_tied(
         self,
         key: tuple[str, date, str],
@@ -509,7 +555,15 @@ class BookedLedgerIndex:
                 suppressed += 1
         note = _ambiguous_reason(max(1, suppressed))
         for r_idx in remaining:
-            ambiguous[r_idx] = note
+            self._append_ambiguous(ambiguous, r_idx, note)
+
+    @staticmethod
+    def _tag_uncertain_overlap(
+        group_indices: Sequence[int],
+        ambiguous: dict[int, str],
+    ) -> None:
+        for r_idx in group_indices:
+            BookedLedgerIndex._append_ambiguous(ambiguous, r_idx, UNCERTAIN_PRIOR_OVERLAP_REASON)
 
     def _resolve_competing_group(
         self,
@@ -523,12 +577,14 @@ class BookedLedgerIndex:
         matched: dict[int, BookedEntry],
         ambiguous: dict[int, str],
     ) -> None:
-        _, _, _, pool = self._matching_effective_pool(
+        _, _, _, pool, uncertain = self._matching_effective_pool(
             key, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
         )
         slots = len(pool)
         if slots == 0:
             return
+        if uncertain:
+            self._tag_uncertain_overlap(group_indices, ambiguous)
 
         remaining = list(group_indices)
         if len(remaining) <= slots:
@@ -542,7 +598,7 @@ class BookedLedgerIndex:
 
         used_slots = 0
         while used_slots < slots and remaining:
-            _, _, _, active_pool = self._matching_effective_pool(
+            _, _, _, active_pool, _ = self._matching_effective_pool(
                 key, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
             )
             picked = _pick_unique_pair(remaining, rows, active_pool)
