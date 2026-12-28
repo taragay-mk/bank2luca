@@ -13,6 +13,7 @@ from bank2luca.normalization import (
     TOXIC_PHRASES_RE,
     extract_core_company_tokens,
     extract_ibans,
+    fuzzy_token_overlap,
     strip_counterpart_noise,
 )
 from bank2luca.tabular import fold_turkish, parse_turkish_decimal
@@ -196,15 +197,16 @@ def _same_entity(candidate: str, own_company: str) -> bool:
 
 
 def is_same_core_entity(candidate: str, own_company: str) -> bool:
-    """Çekirdek unvan token'larına göre adayın aktif şirketle aynı olup olmadığını döndürür."""
+    """Çekirdek unvan token'larına göre (tek-harf toleranslı) aynı şirket kontrolü."""
     if not candidate or not own_company:
         return False
     c_tokens = extract_core_company_tokens(candidate)
     o_tokens = extract_core_company_tokens(own_company)
     if not c_tokens or not o_tokens:
         return False
-    overlap = len(c_tokens & o_tokens)
-    if c_tokens <= o_tokens and overlap >= min(2, len(o_tokens)):
+    matched = fuzzy_token_overlap(c_tokens, o_tokens)
+    overlap = len(matched)
+    if matched == c_tokens and overlap >= min(2, len(o_tokens)):
         return True
     return (overlap / max(len(c_tokens), len(o_tokens))) >= 0.75
 

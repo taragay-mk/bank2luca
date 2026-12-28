@@ -7,7 +7,11 @@ import re
 from bank2luca.bank_registry import find_bank_keys_in_text, strip_intermediary_bank_names
 from bank2luca.chart import ChartOfAccounts, is_closed_account
 from bank2luca.models import MatchDecision, StatementRow
-from bank2luca.normalization import extract_core_company_tokens, extract_distinctive_tokens
+from bank2luca.normalization import (
+    extract_core_company_tokens,
+    extract_distinctive_tokens,
+    fuzzy_token_overlap,
+)
 from bank2luca.reversal_pairs import REVERSAL_PREFIX_RE
 from bank2luca.rules_engine import (
     is_bank_fee_description,
@@ -89,7 +93,7 @@ def violates_cari_name_match(
     desc_tokens = extract_distinctive_tokens(desc_clean)
     if own_company_name:
         desc_tokens -= extract_core_company_tokens(own_company_name)
-    overlap = (desc_tokens & acc_tokens) - GENERIC_SECTOR_WORDS
+    overlap = fuzzy_token_overlap(acc_tokens, desc_tokens) - GENERIC_SECTOR_WORDS
     if len(acc_tokens) >= 2:
         return len(overlap) < 2
     return len(overlap) < 1
@@ -164,7 +168,18 @@ def _violates_semantic_llm_guard(
         and is_masked_card_payment_description(row.description)
     ):
         return True
-    return is_bank_refund_description(row.description) and code.startswith(("300", "400"))
+    return _violates_insurance_refund_guard(desc_low, code, name) or (
+        is_bank_refund_description(row.description) and code.startswith(("300", "400"))
+    )
+
+
+def _violates_insurance_refund_guard(desc_low: str, code: str, name: str) -> bool:
+    is_cancel_or_refund = "iptal" in desc_low or "iade" in desc_low
+    is_damage_claim = "hasar" in desc_low or "tazminat" in desc_low
+    if not is_cancel_or_refund or is_damage_claim:
+        return False
+    name_low = fold_turkish(name)
+    return code.startswith("679") or "tazminat" in name_low or "hasar" in name_low
 
 
 def validate_post_llm_decision(

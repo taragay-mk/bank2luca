@@ -110,6 +110,25 @@ def load_rules_file(path: Path) -> list[Rule]:
     return load_rules_from_data(data)
 
 
+def load_effective_virman_tags(local_rules_path: Path | None = None) -> tuple[str, ...]:
+    """Yerel `rules/local_rules.toml` içindeki `[virman].tags` listesini döndürür."""
+    if local_rules_path is None or not local_rules_path.is_file():
+        return ()
+    data = tomllib.loads(local_rules_path.read_text(encoding="utf-8"))
+    virman_cfg = data.get("virman", {})
+    if not isinstance(virman_cfg, dict):
+        return ()
+    raw_tags = virman_cfg.get("tags", [])
+    if not isinstance(raw_tags, list):
+        return ()
+    seen: dict[str, None] = {}
+    for item in raw_tags:
+        folded = fold_turkish(str(item)).strip()
+        if folded:
+            seen.setdefault(folded, None)
+    return tuple(seen)
+
+
 def load_effective_rules(local_rules_path: Path | None = None) -> list[Rule]:
     """Varsayılan gömülü kuralları ve varsa yerel kuralları birleştirir.
 
@@ -156,7 +175,12 @@ def _resolve_role_account(
         code = pick_comm_770_from_chart(chart)
         return (code, chart.name_of(code), True, rule.review_required, "") if code else None
     if role_prefix == ("pos", "108"):
-        code = pick_pos_108_from_chart(chart)
+        code = pick_pos_108_from_chart(
+            chart,
+            bank_account_code=bank_account_code,
+            description_text=description_text,
+            memory=memory,
+        )
         return (code, chart.name_of(code), True, rule.review_required, "") if code else None
     if role_prefix == ("withholding_tax", "193"):
         acc = pick_withholding_193_account(
