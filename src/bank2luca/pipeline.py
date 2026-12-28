@@ -8,7 +8,6 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
 
 from bank2luca.booked_ledger import BookedLedgerIndex
 from bank2luca.chart import ChartOfAccounts
@@ -48,13 +47,12 @@ from bank2luca.sanitizer import (
     extract_fx_exchange_details,
     extract_own_company_name,
 )
-from bank2luca.tabular import (
-    clean_reference,
-    find_header_row,
-    map_header_indices,
-    parse_date,
-    parse_turkish_decimal,
-    read_tabular_rows,
+from bank2luca.statement_parser import (
+    _build_statement_row,
+    _direction_from_ba_flag,
+    _resolve_amount_and_direction,
+    apply_bank_currency_fallback,
+    parse_statement_file,
 )
 from bank2luca.tcmb import TcmbRateClient, TcmbRateResult
 from bank2luca.virman_index import (
@@ -69,6 +67,15 @@ from bank2luca.workspace import WorkspacePaths
 # Mevcut test/çağrıcı uyumluluğu için yeniden dışa aktarımlar
 _validate_post_llm_decision = validate_post_llm_decision
 _partition_reversal_pairs = partition_reversal_pairs
+_ = (
+    _build_statement_row,
+    _direction_from_ba_flag,
+    _resolve_amount_and_direction,
+    build_clean_description,
+    extract_exchange_rate,
+    extract_fx_exchange_details,
+    extract_own_company_name,
+)
 
 __all__ = [
     "CrossStatementEntry",
@@ -119,158 +126,6 @@ def compute_layer_counts(decisions: Sequence[tuple[StatementRow, MatchDecision]]
         key = source_map.get(decision.source, "FALLBACK")
         counts[key] += 1
     return counts
-
-
-def _cell_at(row: Sequence[Any], idx: int | None) -> Any:
-    if idx is None or idx >= len(row):
-        return None
-    return row[idx]
-
-
-def _direction_from_ba_flag(raw_flag: Any) -> str | None:
-    """Banka ekstresi B/A sütununu muhasebe yönüne çevirir (`A` -> `in`, `B` -> `out`)."""
-    if raw_flag is None:
-        return None
-    token = str(raw_flag).strip().upper()
-    if not token:
-        return None
-    if token in ("A", "ALACAK", "C", "CREDIT", "GIRIS", "GİRİŞ", "+"):
-        return "in"
-    if token in ("B", "BORC", "BORÇ", "D", "DEBIT", "CIKIS", "ÇIKIŞ", "-"):
-        return "out"
-    return None
-
-
-def _resolve_amount_and_direction(
-    raw_row: Sequence[Any],
-    mapping: dict[str, int],
-    profile: ProfileConfig,
-) -> tuple[Decimal, str] | None:
-    if profile.mode == "split_columns":
-        debit = parse_turkish_decimal(_cell_at(raw_row, mapping.get("debit")), Decimal("0.00"))
-        credit = parse_turkish_decimal(_cell_at(raw_row, mapping.get("credit")), Decimal("0.00"))
-        assert debit is not None and credit is not None
-        if debit > 0 and credit == 0:
-            direction = "in" if profile.debit_is_inflow else "out"
-            return debit, direction
-        if credit > 0 and debit == 0:
-            direction = "out" if profile.debit_is_inflow else "in"
-            return credit, direction
-        return None
-
-    amount = parse_turkish_decimal(_cell_at(raw_row, mapping.get("amount")))
-    if amount is None or amount == 0:
-        return None
-    ba_direction = _direction_from_ba_flag(_cell_at(raw_row, mapping.get("direction")))
-    if ba_direction is not None:
-        return abs(amount), ba_direction
-    if amount > 0:
-        return abs(amount), ("in" if profile.positive_is_inflow else "out")
-    return abs(amount), ("out" if profile.positive_is_inflow else "in")
-
-
-def parse_statement_file(path: Path, profile: ProfileConfig) -> list[StatementRow]:
-    """Banka ekstresini profile göre normalize `StatementRow` listesine dönüştürür."""
-    if path.suffix.lower() == ".pdf":
-        return read_pdf_statement(path).rows
-    raw_rows = read_tabular_rows(path, encoding=profile.encoding, delimiter=profile.delimiter)
-    if profile.skip_rows > 0:
-        raw_rows = raw_rows[profile.skip_rows :]
-    if not raw_rows:
-        return []
-
-    required_groups: list[tuple[str, ...]] = [profile.columns.get("date", ("tarih",))]
-    if profile.mode == "split_columns":
-        required_groups.append(profile.columns.get("debit", ("borc",)))
-        required_groups.append(profile.columns.get("credit", ("alacak",)))
-    else:
-        required_groups.append(profile.columns.get("amount", ("tutar",)))
-
-    header_info = find_header_row(raw_rows, required_groups, min_matches=2)
-    if header_info is None:
-        return []
-    header_idx, headers = header_info
-    mapping = map_header_indices(headers, profile.columns)
-    if "date" not in mapping:
-        return []
-
-    own_company = extract_own_company_name(raw_rows[:header_idx])
-    parsed_rows: list[StatementRow] = []
-    for row_num, raw_row in enumerate(raw_rows[header_idx + 1 :], start=1):
-        parsed = _build_statement_row(
-            raw_row=raw_row,
-            mapping=mapping,
-            profile=profile,
-            row_num=row_num,
-            source_name=path.name,
-            own_company=own_company,
-        )
-        if parsed is not None:
-            parsed_rows.append(parsed)
-    return parsed_rows
-
-
-def _build_statement_row(
-    raw_row: Sequence[Any],
-    mapping: dict[str, int],
-    profile: ProfileConfig,
-    row_num: int,
-    source_name: str,
-    own_company: str,
-) -> StatementRow | None:
-    txn_date = parse_date(_cell_at(raw_row, mapping.get("date")), formats=profile.date_formats)
-    if txn_date is None:
-        return None
-    amt_dir = _resolve_amount_and_direction(raw_row, mapping, profile)
-    if amt_dir is None:
-        return None
-    amount, direction = amt_dir
-    raw_desc = _cell_at(raw_row, mapping.get("description"))
-    description = str(raw_desc).strip() if raw_desc is not None else ""
-    raw_counterparty = _cell_at(raw_row, mapping.get("counterparty"))
-    explicit_counterparty = str(raw_counterparty).strip() if raw_counterparty is not None else ""
-    if explicit_counterparty.isdigit():
-        explicit_counterparty = ""
-    raw_currency = _cell_at(raw_row, mapping.get("currency"))
-    currency = (
-        str(raw_currency).strip().upper()
-        if raw_currency is not None and str(raw_currency).strip()
-        else profile.default_currency
-    )
-    balance = parse_turkish_decimal(_cell_at(raw_row, mapping.get("balance")))
-    reference = clean_reference(_cell_at(raw_row, mapping.get("reference")))
-    _, fx_rate = extract_exchange_rate(description)
-    extracted_party, sanitized = build_clean_description(
-        description,
-        own_company=own_company,
-        direction=direction,
-    )
-    counterparty = explicit_counterparty or extracted_party
-    fx_details = extract_fx_exchange_details(description)
-    tl_amount: Decimal | None = None
-    is_fx_deal = fx_details is not None
-    if fx_details is not None:
-        if fx_details["tl_amount"] is not None:
-            tl_amount = fx_details["tl_amount"]
-        if fx_details["exchange_rate"] is not None:
-            fx_rate = fx_details["exchange_rate"]
-
-    return StatementRow(
-        row_index=row_num,
-        txn_date=txn_date,
-        description=description,
-        amount=amount if direction == "in" else -amount,
-        direction=direction,  # type: ignore[arg-type]
-        reference=reference,
-        currency=currency,
-        balance=balance,
-        counterparty=counterparty,
-        sanitized_description=sanitized,
-        exchange_rate=fx_rate,
-        source_file=source_name,
-        tl_amount=tl_amount,
-        is_fx_exchange=is_fx_deal,
-    )
 
 
 def _append_note(reason: str, note: str) -> str:
@@ -377,6 +232,32 @@ def _pick_chart_or_memory(
     return chart_dec
 
 
+def _match_toml_rule(
+    row: StatementRow,
+    rules_engine: RulesEngine,
+    chart: ChartOfAccounts,
+    memory: MemoryStore,
+    bank_account_code: str,
+) -> tuple[MatchDecision | None, MatchDecision | None]:
+    cand_rule = rules_engine.match(
+        row,
+        chart=chart,
+        bank_account_code=bank_account_code,
+        memory=memory,
+    )
+    if cand_rule is None or cand_rule.account_code in chart.closed_codes:
+        return None, None
+    if cand_rule.source == "unmatched":
+        return None, cand_rule
+    if (
+        bank_account_code
+        and cand_rule.account_code == bank_account_code
+        and cand_rule.rule_id == "kurumsal_virman"
+    ):
+        return None, None
+    return cand_rule, None
+
+
 def _classify_row(
     row: StatementRow,
     rules_engine: RulesEngine,
@@ -388,7 +269,6 @@ def _classify_row(
     own_company_name: str = "",
     opposite_102_code: str | None = None,
 ) -> MatchDecision:
-    closed_codes = chart.closed_codes
     self_virman = match_self_company_virman(
         row,
         chart,
@@ -408,48 +288,14 @@ def _classify_row(
         memory=memory,
     )
     if decision is None:
-        cand_rule = rules_engine.match(
-            row,
-            chart=chart,
-            bank_account_code=bank_account_code,
-            memory=memory,
+        decision, unresolved_rule_fallback = _match_toml_rule(
+            row, rules_engine, chart, memory, bank_account_code
         )
-        if cand_rule is not None and cand_rule.account_code not in closed_codes:
-            if cand_rule.source == "unmatched":
-                unresolved_rule_fallback = cand_rule
-            elif not (
-                bank_account_code
-                and cand_rule.account_code == bank_account_code
-                and cand_rule.rule_id == "kurumsal_virman"
-            ):
-                decision = cand_rule
     if decision is None:
-        excluded_mem = closed_codes | ({bank_account_code} if bank_account_code else set())
+        excluded_mem = chart.closed_codes | ({bank_account_code} if bank_account_code else set())
         decision = _pick_chart_or_memory(
-            row,
-            memory,
-            chart,
-            excluded_mem,
-            own_company_name=own_company_name,
+            row, memory, chart, excluded_mem, own_company_name=own_company_name
         )
-    if decision is None and llm_client is not None and len(chart) > 0:
-        preferred_curr = row.currency if (row.currency or "TRY").upper() != "TRY" else None
-        candidates = chart.search(
-            f"{row.counterparty} {row.sanitized_description}",
-            limit=12,
-            preferred_currency=preferred_curr,
-        )
-        if not candidates:
-            candidates = chart.leaf_accounts()[:12]
-        llm_dec = llm_client.suggest_account(row, candidates)
-        if llm_dec is not None:
-            decision = validate_post_llm_decision(
-                row,
-                llm_dec,
-                chart,
-                own_company_name=own_company_name,
-                bank_account_code=bank_account_code,
-            )
     if decision is None:
         base_unmatched = unresolved_rule_fallback or MatchDecision(
             account_code=UNMATCHED_FALLBACK_CODE,
@@ -458,6 +304,16 @@ def _classify_row(
             reason="Eşleşen kural, hafıza kaydı veya LLM önerisi bulunamadı",
             review_required=True,
         )
+        if llm_client is not None:
+            return _try_llm_for_unmatched(
+                row,
+                base_unmatched,
+                chart,
+                llm_client,
+                tcmb_info=tcmb_info,
+                own_company_name=own_company_name,
+                bank_account_code=bank_account_code,
+            )
         return _apply_fx_decision_rules(row, base_unmatched, chart, tcmb_info=tcmb_info)
     enriched = MatchDecision(
         account_code=decision.account_code,
@@ -497,22 +353,6 @@ def _enrich_rows_with_tcmb(
         rate_map[row.row_index] = tcmb_res
         updated.append(replace(row, exchange_rate=tcmb_res.rate))
     return updated, rate_map
-
-
-def apply_bank_currency_fallback(
-    rows: list[StatementRow],
-    bank_currency: str,
-) -> tuple[list[StatementRow], int]:
-    """Dövizli 102 hesabına bağlı satırlarda eksik/varsayılan TRY'yi mizan dövizine çeker."""
-    updated: list[StatementRow] = []
-    changed = 0
-    for row in rows:
-        if (row.currency or "TRY").upper() == "TRY":
-            updated.append(replace(row, currency=bank_currency))
-            changed += 1
-        else:
-            updated.append(row)
-    return updated, changed
 
 
 def _match_akpos_rule(
@@ -860,6 +700,43 @@ def _skipped_result(
     )
 
 
+def _prepare_pipeline_context(
+    statement_path: Path,
+    profile: ProfileConfig,
+    workspace: WorkspacePaths,
+    clean_bank_code: str,
+    *,
+    chart_path: Path | None,
+    chart: ChartOfAccounts | None,
+    preloaded_rows: list[StatementRow] | None,
+    preloaded_warnings: Sequence[str],
+    dry_run: bool,
+    tcmb_client: TcmbRateClient | None,
+) -> tuple[ChartOfAccounts, list[StatementRow], dict[int, TcmbRateResult], list[str]]:
+    active_chart = chart
+    if active_chart is None:
+        active_chart, _ = load_or_refresh_chart(
+            workspace, chart_path=chart_path, persist=not dry_run
+        )
+    warnings: list[str] = list(preloaded_warnings)
+    if len(active_chart) > 0 and not active_chart.is_valid_code(clean_bank_code):
+        warnings.append(
+            f"Banka hesap kodu hesap planında bulunamadı: {clean_bank_code} (yine de işleniyor)."
+        )
+    rows = _load_statement_rows_with_currency(
+        statement_path,
+        profile,
+        active_chart,
+        clean_bank_code,
+        warnings,
+        preloaded_rows=preloaded_rows,
+    )
+    rows, tcmb_map = _enrich_rows_with_tcmb(rows, tcmb_client)
+    if tcmb_client is not None and tcmb_client.warning:
+        warnings.append(tcmb_client.warning)
+    return active_chart, rows, tcmb_map, warnings
+
+
 def run_statement_pipeline(
     statement_path: Path,
     profile: ProfileConfig,
@@ -906,25 +783,18 @@ def run_statement_pipeline(
             statement_path, profile.name, clean_bank_code, luca_path, review_path
         )
 
-    if chart is None:
-        chart, _ = load_or_refresh_chart(workspace, chart_path=chart_path, persist=not dry_run)
-    warnings: list[str] = list(preloaded_warnings)
-    if len(chart) > 0 and not chart.is_valid_code(clean_bank_code):
-        warnings.append(
-            f"Banka hesap kodu hesap planında bulunamadı: {clean_bank_code} (yine de işleniyor)."
-        )
-
-    rows = _load_statement_rows_with_currency(
+    active_chart, rows, tcmb_map, warnings = _prepare_pipeline_context(
         statement_path,
         profile,
-        chart,
+        workspace,
         clean_bank_code,
-        warnings,
+        chart_path=chart_path,
+        chart=chart,
         preloaded_rows=preloaded_rows,
+        preloaded_warnings=preloaded_warnings,
+        dry_run=dry_run,
+        tcmb_client=tcmb_client,
     )
-    rows, tcmb_map = _enrich_rows_with_tcmb(rows, tcmb_client)
-    if tcmb_client is not None and tcmb_client.warning:
-        warnings.append(tcmb_client.warning)
     pending_rows, reversal_decisions = partition_reversal_pairs(
         rows,
         clean_bank_code,
@@ -943,7 +813,7 @@ def run_statement_pipeline(
         pending_rows,
         rules_engine,
         active_memory,
-        chart,
+        active_chart,
         llm_client,
         tcmb_map,
         progress_callback,

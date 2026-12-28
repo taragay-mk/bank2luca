@@ -397,34 +397,22 @@ def _claim_nearest_balance(
     return balances[idx][1]
 
 
-def _extract_page_anchors(
-    page: Any,
+def _collect_page_events(
+    data_lines: list[list[dict[str, Any]]],
     page_idx: int,
-    fallback_bands: dict[str, tuple[float, float]] | None,
-    prev_page_last: _AnchorRow | None,
-) -> tuple[list[_AnchorRow], dict[str, tuple[float, float]] | None]:
-    words = page.extract_words(x_tolerance=1.1, y_tolerance=3.0, keep_blank_chars=False)
-    lines = _group_words_into_lines(words)
-    if not lines:
-        return [], fallback_bands
-
-    header = _find_header_band(lines)
-    if header is not None:
-        _, header_bottom, centers = header
-        bands = _compute_column_bands(page, header_bottom, centers)
-        data_lines = [ln for ln in lines if float(ln[0]["top"]) > header_bottom + 1.0]
-    else:
-        bands = fallback_bands
-        data_lines = lines
-    if bands is None:
-        return [], None
-
+    bands: dict[str, tuple[float, float]],
+) -> tuple[
+    list[_AnchorRow],
+    list[tuple[float, str]],
+    list[tuple[float, date]],
+    list[tuple[float, Decimal]],
+    list[tuple[float, Decimal]],
+]:
     anchors: list[_AnchorRow] = []
     orphans: list[tuple[float, str]] = []
     pending_dates: list[tuple[float, date]] = []
     pending_amounts: list[tuple[float, Decimal]] = []
     pending_balances: list[tuple[float, Decimal]] = []
-
     for line in data_lines:
         raw_text = _line_text(line)
         if _is_noise_line(raw_text):
@@ -450,9 +438,38 @@ def _extract_page_anchors(
             pending_amounts.append((y_center, amt_val))
         if bal_val is not None:
             pending_balances.append((y_center, bal_val))
-        if desc_text and not _is_noise_line(desc_text):
+        if desc_text:
             orphans.append((y_center, desc_text))
+    return anchors, orphans, pending_dates, pending_amounts, pending_balances
 
+
+def _extract_page_anchors(
+    page: Any,
+    page_idx: int,
+    fallback_bands: dict[str, tuple[float, float]] | None,
+    prev_page_last: _AnchorRow | None,
+) -> tuple[list[_AnchorRow], dict[str, tuple[float, float]] | None]:
+    words = page.extract_words(x_tolerance=1.1, y_tolerance=3.0, keep_blank_chars=False)
+    lines = _group_words_into_lines(words)
+    if not lines:
+        return [], fallback_bands
+
+    header = _find_header_band(lines)
+    if header is not None:
+        _, header_bottom, centers = header
+        bands = _compute_column_bands(page, header_bottom, centers)
+        data_lines = [ln for ln in lines if float(ln[0]["top"]) > header_bottom + 1.0]
+    else:
+        bands = fallback_bands
+        data_lines = lines
+    if bands is None:
+        return [], None
+
+    anchors, orphans, pending_dates, pending_amounts, pending_balances = _collect_page_events(
+        data_lines,
+        page_idx,
+        bands,
+    )
     for py, p_dt, p_amt, p_bal in _pair_column_events(
         pending_dates,
         pending_amounts,

@@ -187,6 +187,22 @@ def _has_third_party_text_tokens(text: str, own_company_name: str) -> bool:
     return len(tokens) >= 2
 
 
+def _matches_own_company_text(text: str, own_company_name: str, counterparty: str) -> bool:
+    if not own_company_name:
+        return False
+    own_tokens = extract_core_company_tokens(own_company_name)
+    if len(own_tokens) < 2:
+        return False
+    text_tokens = extract_core_company_tokens(text)
+    if len(own_tokens & text_tokens) < min(2, len(own_tokens)):
+        return False
+    if counterparty:
+        cp_tokens = extract_core_company_tokens(counterparty)
+        if cp_tokens and len(cp_tokens & own_tokens) / len(cp_tokens) < 0.75:
+            return False
+    return not _has_third_party_text_tokens(text, own_company_name)
+
+
 def is_self_company_virman_text(
     text: str,
     own_company_name: str,
@@ -205,25 +221,11 @@ def is_self_company_virman_text(
         )
     if is_self_parties:
         return True
-    if _has_virman_exclusion(text):
-        return False
-    if _has_third_party_iban(text, chart):
+    if _has_virman_exclusion(text) or _has_third_party_iban(text, chart):
         return False
     if _has_explicit_virman_keyword(text):
         return True
-    if not own_company_name:
-        return False
-    own_tokens = extract_core_company_tokens(own_company_name)
-    if len(own_tokens) < 2:
-        return False
-    text_tokens = extract_core_company_tokens(text)
-    if len(own_tokens & text_tokens) < min(2, len(own_tokens)):
-        return False
-    if counterparty:
-        cp_tokens = extract_core_company_tokens(counterparty)
-        if cp_tokens and len(cp_tokens & own_tokens) / len(cp_tokens) < 0.75:
-            return False
-    return not _has_third_party_text_tokens(text, own_company_name)
+    return _matches_own_company_text(text, own_company_name, counterparty)
 
 
 def _has_foreign_counterparty(counterparty: str, own_company_name: str) -> bool:
