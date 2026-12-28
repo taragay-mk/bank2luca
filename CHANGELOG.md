@@ -2,6 +2,14 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.9] - 2026-12-28
+
+### Fixed
+- `pdf_reader.py`: Preserve explicit PDF header account currency in `_resolve_anchor_currency()` when a row description mentions another currency (e.g., `"100,00 USD satis"` on a `Para Birimi: TRY` statement).
+
+### Tests
+- `tests/golden/`, `tests/test_golden_e2e.py`: Add anonymized, offline golden-file end-to-end `auto` → `verify` suite (pure-Python builders + JSON snapshots, zero binary fixtures) covering TRY XLSX, EUR XLSX (with pre-seeded TCMB cache), CP1254 multiline CSV, and multi-page PDF.
+
 ## [0.6.8] - 2026-12-28
 
 ### Added
