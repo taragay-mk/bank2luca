@@ -19,7 +19,11 @@ from bank2luca.normalization import (
     extract_ibans,
     strip_counterpart_noise,
 )
-from bank2luca.sanitizer import FX_DEAL_KEYWORD_RE, extract_fx_exchange_details
+from bank2luca.sanitizer import (
+    FX_DEAL_KEYWORD_RE,
+    extract_fx_exchange_details,
+    is_same_company_sender_and_receiver,
+)
 from bank2luca.tabular import fold_turkish
 
 GOND_BANK_CODE_RE = re.compile(
@@ -30,6 +34,7 @@ GOND_BANK_CODE_RE = re.compile(
 
 DASHED_TCMB_CODE_RE = re.compile(r"-(\d{4})-\d{4,6}-")
 MASKED_CARD_VIRMAN_RE = re.compile(r"\b\d{4}\*{4,8}\d{4}\b")
+_ACCOUNT_DIGITS_RE = re.compile(r"\d{3,16}")
 _VIRMAN_GENERIC_TOKENS = frozenset(
     {
         "virman",
@@ -188,8 +193,18 @@ def is_self_company_virman_text(
     counterparty: str = "",
     *,
     chart: ChartOfAccounts | None = None,
+    is_self_parties: bool | None = None,
 ) -> bool:
-    """Güçlü virman sinyali varsa ve maaş/POS/masraf/3. parti çelişkisi yoksa True döndürür."""
+    """Gönderen ve alıcı aynı/kendi şirketimizse veya kanıtlı virman sinyali varsa True."""
+    if MASKED_CARD_VIRMAN_RE.search(text or ""):
+        return False
+    # Alıcı ve gönderici ikisi de işlenen şirket ise açıklama içeriği önemsizdir.
+    if is_self_parties is None:
+        is_self_parties = bool(
+            own_company_name and is_same_company_sender_and_receiver(text, own_company_name)
+        )
+    if is_self_parties:
+        return True
     if _has_virman_exclusion(text):
         return False
     if _has_third_party_iban(text, chart):
@@ -272,16 +287,17 @@ def _pick_102_by_account_suffix(
     if not pool:
         return None
     # En uzun sonekten (6 -> min_width) başlayarak tam token/kuyruk eşleşmesi ara.
+    pool_digits = [(acc, _ACCOUNT_DIGITS_RE.findall(f"{acc.code} {acc.name}")) for acc in pool]
     widths = tuple(w for w in (6, 5, 4, 3) if w >= min_width)
     for width in widths:
         width_suffixes = {s for s in suffixes if len(s) == width}
         if not width_suffixes:
             continue
-        hits: list[AccountInfo] = []
-        for acc in pool:
-            acc_digits = re.findall(r"\d{3,16}", f"{acc.code} {acc.name}")
-            if any(d == suf or d.endswith(suf) for d in acc_digits for suf in width_suffixes):
-                hits.append(acc)
+        hits = [
+            acc
+            for acc, acc_digits in pool_digits
+            if any(d == suf or d.endswith(suf) for d in acc_digits for suf in width_suffixes)
+        ]
         if len(hits) == 1:
             return hits[0]
     return None
@@ -296,7 +312,14 @@ def match_self_company_virman(
     opposite_102_code: str | None = None,
 ) -> MatchDecision | None:
     """Yalnızca kanıtlı (a/b/c) şirket içi virmanları deterministik `102.*` olarak çözer."""
-    if _has_virman_exclusion(row.description) or _has_third_party_iban(row.description, chart):
+    if MASKED_CARD_VIRMAN_RE.search(row.description or ""):
+        return None
+    both_self_parties = bool(
+        own_company_name and is_same_company_sender_and_receiver(row.description, own_company_name)
+    )
+    if not both_self_parties and (
+        _has_virman_exclusion(row.description) or _has_third_party_iban(row.description, chart)
+    ):
         return None
 
     target_curr = (row.currency or "TRY").upper()
@@ -334,7 +357,7 @@ def match_self_company_virman(
             )
 
     # Zayıf sonek (b2) ve metin/banka kodu (c) çıkarımlarında 3. parti counterparty engeli korunur
-    if _has_foreign_counterparty(row.counterparty, own_company_name):
+    if not both_self_parties and _has_foreign_counterparty(row.counterparty, own_company_name):
         return None
 
     own_bank_keys = chart.detect_account_bank_keys(bank_account_code)
@@ -355,12 +378,13 @@ def match_self_company_virman(
             rule_id="self_company_virman",
         )
 
-    # (c) Yalnızca kendi şirketimiz veya açık virman ibaresi + tekil banka/TCMB kodu
-    if not is_self_company_virman_text(
+    # (c) Alıcı/gönderici kendi şirketimiz veya açık virman ibaresi + tekil banka/TCMB kodu
+    if not both_self_parties and not is_self_company_virman_text(
         row.description,
         own_company_name,
         row.counterparty,
         chart=chart,
+        is_self_parties=False,
     ):
         return None
     return _match_virman_by_bank_code(

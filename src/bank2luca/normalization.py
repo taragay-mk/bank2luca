@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from bank2luca.tabular import fold_turkish
 from bank2luca.text_safety import strip_edge_punct, tr_upper
+
+_NON_ALNUM_SPACE_RE = re.compile(r"[^a-z0-9 ]+")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_STANDALONE_DOT_RE = re.compile(r"(?<![\d.])\.(?!\d|\.)")
+_MULTI_SPACE_RE = re.compile(r"\s+")
 
 IBAN_RE = re.compile(r"\bTR\d{2}[\s\-]?(?:\d{4}[\s\-]?){5}\d{2}\b", re.IGNORECASE)
 IBAN_COMPACT_RE = re.compile(r"TR\d{2}[\s\-]?(?:\d{4}[\s\-]?){5}\d{2}", re.IGNORECASE)
@@ -192,22 +198,29 @@ STAR_SEPARATOR_RE = re.compile(r"(?<!\*)\*(?!\*)")
 upper_turkish = tr_upper
 
 
+@lru_cache(maxsize=512)
+def _own_core_phrase(own_company_name: str) -> tuple[str, ...]:
+    if not own_company_name:
+        return ()
+    return tuple(
+        tok
+        for tok in _NON_ALNUM_SPACE_RE.sub(" ", fold_turkish(own_company_name)).split()
+        if len(tok) >= 2 and not tok.isdigit() and tok not in LEGAL_SUFFIX_STOP_WORDS
+    )
+
+
 def _strip_own_company_phrase(text: str, own_company_name: str) -> str:
     """Kendi unvanı yalnızca bitişik öbek olarak siler; başka carilerin kelimesini korur."""
-    own_core = [
-        tok
-        for tok in re.sub(r"[^a-z0-9 ]+", " ", fold_turkish(own_company_name)).split()
-        if len(tok) >= 2 and not tok.isdigit() and tok not in LEGAL_SUFFIX_STOP_WORDS
-    ]
+    own_core = _own_core_phrase(own_company_name)
     if len(own_core) < 2:
         return text
     raw_words = text.split()
-    folded_words = [re.sub(r"[^a-z0-9]+", "", fold_turkish(w)) for w in raw_words]
+    folded_words = [_NON_ALNUM_RE.sub("", fold_turkish(w)) for w in raw_words]
     kept: list[str] = []
     idx = 0
     span = len(own_core)
     while idx < len(raw_words):
-        if idx + span <= len(raw_words) and folded_words[idx : idx + span] == own_core:
+        if idx + span <= len(raw_words) and tuple(folded_words[idx : idx + span]) == own_core:
             idx += span
             while idx < len(raw_words) and folded_words[idx] in LEGAL_SUFFIX_STOP_WORDS:
                 idx += 1
@@ -242,8 +255,8 @@ def strip_counterpart_noise(text: str, *, own_company_name: str = "") -> str:
     cleaned = UNIVERSAL_NUMBER_RE.sub(" ", cleaned)
     cleaned = INVOICE_PHRASE_SHORTEN_RE.sub(r"F.\1", cleaned)
     cleaned = UNIVERSAL_FILLER_PHRASES_RE.sub(" ", cleaned)
-    cleaned = re.sub(r"(?<![\d.])\.(?!\d|\.)", " ", cleaned)
-    result = strip_edge_punct(re.sub(r"\s+", " ", cleaned).strip(" |()"))
+    cleaned = _STANDALONE_DOT_RE.sub(" ", cleaned)
+    result = strip_edge_punct(_MULTI_SPACE_RE.sub(" ", cleaned).strip(" |()"))
     if inv_ref and inv_ref.lower() not in result.lower():
         return f"{result} {inv_ref}".strip() if result else inv_ref
     return result
@@ -253,7 +266,7 @@ def expand_counterpart_tokens(text: str) -> list[str]:
     """Cari eşleştirmesi için Türkçe kısaltmaları genişletip sıralı ayırt edici token üretir."""
     if not text:
         return []
-    cleaned = re.sub(r"[^a-z0-9 ]+", " ", fold_turkish(text))
+    cleaned = _NON_ALNUM_SPACE_RE.sub(" ", fold_turkish(text))
     tokens: list[str] = []
     for raw_tok in cleaned.split():
         if len(raw_tok) < 2 or raw_tok.isdigit():
@@ -297,11 +310,12 @@ def extract_account_ref_suffixes(text: str) -> set[str]:
     return suffixes
 
 
+@lru_cache(maxsize=512)
 def extract_core_company_tokens(name: str) -> frozenset[str]:
     """Unvandaki hukuki ekleri (`A.Ş.`, `ANONİM ŞİRKETİ`, `LTD. ŞTİ.`) temizleyip token döndürür."""
     if not name:
         return frozenset()
-    cleaned = re.sub(r"[^a-z0-9 ]+", " ", fold_turkish(name))
+    cleaned = _NON_ALNUM_SPACE_RE.sub(" ", fold_turkish(name))
     return frozenset(
         tok
         for tok in cleaned.split()
@@ -313,7 +327,7 @@ def extract_distinctive_tokens(text: str) -> set[str]:
     """Cari/açıklama eşleştirmesi için ayırt edici şirket ve kişi token'larını döndürür."""
     if not text:
         return set()
-    cleaned = re.sub(r"[^a-z0-9 ]+", " ", fold_turkish(text))
+    cleaned = _NON_ALNUM_SPACE_RE.sub(" ", fold_turkish(text))
     return {
         tok
         for tok in cleaned.split()

@@ -18,6 +18,7 @@ from bank2luca.rules_engine import (
     is_masked_card_payment_description,
     is_self_company_virman_text,
 )
+from bank2luca.sanitizer import is_same_company_sender_and_receiver
 from bank2luca.tabular import fold_turkish
 
 _REPO_WORD_RE = re.compile(r"\brepo\b")
@@ -98,10 +99,10 @@ def _violates_third_party_102_guard(
     row: StatementRow,
     code: str,
     own_company_name: str,
+    *,
+    is_self_parties: bool = False,
 ) -> bool:
-    if not code.startswith("102") or is_fx_deal_description(row.description):
-        return False
-    if any(kw in fold_turkish(row.description) for kw in ("virman", "hesap arasi", "kendi hesab")):
+    if not code.startswith("102") or is_self_parties or is_fx_deal_description(row.description):
         return False
     if not row.counterparty:
         return False
@@ -181,21 +182,36 @@ def validate_post_llm_decision(
         return None
     if len(chart) > 0 and not chart.is_leaf_code(code):
         return None
-    if _violates_bank_cross_check(row, name, chart, bank_account_code):
+    is_102 = code.startswith("102")
+    is_cari_120_320 = code.startswith(("120", "320"))
+    is_self_parties = bool(
+        own_company_name
+        and (is_102 or is_cari_120_320)
+        and is_same_company_sender_and_receiver(row.description, own_company_name)
+    )
+    if not (is_102 and is_self_parties) and _violates_bank_cross_check(
+        row, name, chart, bank_account_code
+    ):
         return None
-    if _violates_third_party_102_guard(row, code, own_company_name):
+    if _violates_third_party_102_guard(
+        row,
+        code,
+        own_company_name,
+        is_self_parties=is_self_parties,
+    ):
         return None
     if violates_cari_name_match(row, code, name, own_company_name):
         return None
     if (
         own_company_name
+        and is_cari_120_320
         and is_self_company_virman_text(
             row.description,
             own_company_name,
             row.counterparty,
             chart=chart,
+            is_self_parties=is_self_parties,
         )
-        and code.startswith(("120", "320"))
     ):
         return None
     if _violates_semantic_llm_guard(row, code, name):

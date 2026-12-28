@@ -187,6 +187,7 @@ def build_voucher_lines(
     voucher_prefix: str = "BNK",
     voucher_description: str = "Banka Ekstre Aktarımı",
     document_type: str = DEFAULT_DOCUMENT_TYPE,
+    own_company_name: str = "",
 ) -> list[VoucherLine]:
     """Banka hareketleri ve kararlarından dengeli MF çift satırlarını üretir."""
     clean_bank_code = bank_account_code.strip()
@@ -208,6 +209,7 @@ def build_voucher_lines(
             counterparty=row.counterparty,
             direction=row.direction,
             rule_id=decision.rule_id,
+            own_company_name=own_company_name,
         )
 
         if (
@@ -221,6 +223,7 @@ def build_voucher_lines(
                 counterparty=row.counterparty,
                 direction=row.direction,
                 rule_id=decision.rule_id,
+                own_company_name=own_company_name,
                 suffix="(POS Komisyon)",
             )
             lines.extend(
