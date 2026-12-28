@@ -697,6 +697,8 @@ def _partition_booked_rows(
             continue
         label = f"Fiş No: {hit.entry_no}" if hit.entry_no else hit.source_file
         prefix = PRIOR_OUTPUT_BOOKED_REASON if hit.is_prior_output else "Güncel defterde mevcut"
+        base_reason = f"{prefix} — atlandı ({label})"
+        tie_note = ambiguous_map.get(idx)
         booked_decisions.append(
             (
                 row,
@@ -705,8 +707,8 @@ def _partition_booked_rows(
                     account_name="",
                     source="booked",
                     confidence=1.0,
-                    reason=f"{prefix} — atlandı ({label})",
-                    review_required=False,
+                    reason=_append_note(base_reason, tie_note) if tie_note else base_reason,
+                    review_required=tie_note is not None,
                     rule_id="booked_ledger",
                 ),
             )

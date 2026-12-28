@@ -16,8 +16,9 @@ from bank2luca.booked_ledger import (
     BookedLedgerIndex,
 )
 from bank2luca.luca_verifier import verify_luca_workbook
+from bank2luca.luca_writer import build_voucher_lines
 from bank2luca.luca_writer import quantize_money as writer_quantize_money
-from bank2luca.models import StatementRow
+from bank2luca.models import MatchDecision, StatementRow
 from bank2luca.pipeline import run_statement_pipeline
 from bank2luca.reversal_pairs import partition_reversal_pairs
 from bank2luca.tabular import quantize_money as tabular_quantize_money
@@ -267,7 +268,7 @@ def test_same_amount_disambiguates_unique_counterparty(tmp_path: Path) -> None:
     assert AMBIGUOUS_BOOKED_REASON not in str(active_rows[0]["Gerekçe"])
 
 
-def test_same_amount_ambiguous_tie_keeps_both_rows_for_review(tmp_path: Path) -> None:
+def test_same_amount_ambiguous_tie_suppresses_one_and_flags_both(tmp_path: Path) -> None:
     ws = WorkspacePaths.from_root(tmp_path)
     profile = load_profile("standard")
     stmt = tmp_path / "ambiguous_tie.csv"
@@ -297,14 +298,179 @@ def test_same_amount_ambiguous_tie_keeps_both_rows_for_review(tmp_path: Path) ->
         bank_account_code=BANK_CODE,
         booked_ledger=booked,
     )
-    assert res.skipped_booked_count == 0
-    assert res.total_out_tl == Decimal("800.00")
+    assert res.skipped_booked_count == 1
+    assert res.total_out_tl == Decimal("400.00")
 
     review_rows = _read_review_rows(res.review_report_path)
     assert len(review_rows) == 2
+    assert {r["Kaynak"] for r in review_rows} >= {"booked"}
+    assert sum(1 for r in review_rows if r["Kaynak"] == "booked") == 1
     for row in review_rows:
         assert row["İnceleme Gerekli"] == "EVET"
         assert AMBIGUOUS_BOOKED_REASON in str(row["Gerekçe"])
+
+
+def test_deterministic_voucher_ids_and_legacy_collision_scoping() -> None:
+    d = date(2026, 12, 2)
+    beta_row = StatementRow(
+        row_index=1,
+        txn_date=d,
+        description="BETA PAZARLAMA TAHSILAT",
+        amount=Decimal("5000.00"),
+        direction="in",
+        reference="G001",
+    )
+    alfa_row = StatementRow(
+        row_index=1,
+        txn_date=d,
+        description="ALFA LTD ODEME",
+        amount=Decimal("2000.00"),
+        direction="out",
+        reference="G002",
+    )
+    dec = MatchDecision(
+        account_code="120.01.0001",
+        source="memory",
+        confidence=0.95,
+        reason="test",
+    )
+    beta_lines = build_voucher_lines([(beta_row, dec)], BANK_CODE)
+    alfa_lines = build_voucher_lines([(alfa_row, dec)], BANK_CODE)
+    assert beta_lines[0].voucher_no != alfa_lines[0].voucher_no
+    assert beta_lines[0].voucher_no.startswith("BNK-20261202-")
+    assert alfa_lines[0].voucher_no.startswith("BNK-20261202-")
+    assert beta_lines[0].voucher_no != "BNK-20261202-0001"
+    # Identical rows in the same run get a collision suffix
+    dup_lines = build_voucher_lines([(alfa_row, dec), (alfa_row, dec)], BANK_CODE)
+    assert dup_lines[0].voucher_no == alfa_lines[0].voucher_no
+    assert dup_lines[2].voucher_no == f"{alfa_lines[0].voucher_no}-2"
+
+    # Legacy colliding BNK-20261202-0001: BETA (in 5000) imported, ALFA (out 2000) not imported
+    idx = BookedLedgerIndex()
+    idx.add_entry(
+        BookedEntry(
+            account_code=BANK_CODE,
+            entry_date=d,
+            direction="in",
+            amount_tl=Decimal("5000.00"),
+            entry_no="BNK-20261202-0001",
+            source_file="yevmiye.xlsx",
+            description="BETA PAZARLAMA",
+        )
+    )
+    idx.add_prior_output_entry(
+        BookedEntry(
+            account_code=BANK_CODE,
+            entry_date=d,
+            direction="out",
+            amount_tl=Decimal("2000.00"),
+            entry_no="BNK-20261202-0001",
+            source_file="prior_luca_fis.xlsx",
+            description="ALFA LTD",
+        )
+    )
+    assert len(idx) == 2
+    matched, ambiguous = idx.resolve_booked_matches(BANK_CODE, [beta_row, alfa_row])
+    assert set(matched.keys()) == {0, 1}
+    assert matched[0].is_prior_output is False
+    assert matched[1].is_prior_output is True
+    assert ambiguous == {}
+
+
+def test_unrelated_equal_payments_not_deduplicated_and_post_import_alfa(tmp_path: Path) -> None:
+    d = date(2026, 9, 10)
+    ws = WorkspacePaths.from_root(tmp_path)
+    profile = load_profile("standard")
+    stmt = tmp_path / "mehmet_and_alfa.csv"
+    _write_csv(
+        stmt,
+        [
+            ("10.09.2026", "MEHMET KAYA ODEME", "", "400,00", "M-1"),
+            ("10.09.2026", "ALFA LTD ODEME", "", "400,00", "A-1"),
+        ],
+    )
+    booked = BookedLedgerIndex()
+    booked.add_entry(
+        BookedEntry(
+            account_code=BANK_CODE,
+            entry_date=d,
+            direction="out",
+            amount_tl=Decimal("400.00"),
+            entry_no="00050",
+            source_file="yevmiye.xlsx",
+            counter_account_name="MEHMET KAYA",
+        )
+    )
+    booked.add_prior_output_entry(
+        BookedEntry(
+            account_code=BANK_CODE,
+            entry_date=d,
+            direction="out",
+            amount_tl=Decimal("400.00"),
+            entry_no="BNK-20260910-aaaaaa",
+            source_file="prior_luca_fis.xlsx",
+            description="ALFA LTD ODEME",
+        )
+    )
+    assert len(booked) == 2
+    res = run_statement_pipeline(
+        statement_path=stmt,
+        profile=profile,
+        workspace=ws,
+        bank_account_code=BANK_CODE,
+        booked_ledger=booked,
+    )
+    assert res.skipped_booked_count == 2
+    assert res.voucher_line_count == 0
+    assert res.total_out_tl == Decimal("0.00")
+
+    # Post-import ALFA + ALFA (reassigned voucher no) + genuine second ALFA in statement
+    idx_alfa = BookedLedgerIndex()
+    idx_alfa.add_entry(
+        BookedEntry(
+            account_code=BANK_CODE,
+            entry_date=d,
+            direction="out",
+            amount_tl=Decimal("400.00"),
+            entry_no="00088",
+            source_file="edefter.xml",
+            description="ALFA LTD ODEME",
+        )
+    )
+    idx_alfa.add_prior_output_entry(
+        BookedEntry(
+            account_code=BANK_CODE,
+            entry_date=d,
+            direction="out",
+            amount_tl=Decimal("400.00"),
+            entry_no="BNK-20260910-bbbbbb",
+            source_file="prior_luca_fis.xlsx",
+            description="ALFA LTD ODEME",
+        )
+    )
+    assert len(idx_alfa) == 1
+    alfa_rows = [
+        StatementRow(
+            row_index=1,
+            txn_date=d,
+            description="ALFA LTD ODEME",
+            amount=Decimal("400.00"),
+            direction="out",
+            counterparty="ALFA LTD",
+        ),
+        StatementRow(
+            row_index=2,
+            txn_date=d,
+            description="ALFA LTD ODEME",
+            amount=Decimal("400.00"),
+            direction="out",
+            counterparty="ALFA LTD",
+        ),
+    ]
+    matched, ambiguous = idx_alfa.resolve_booked_matches(BANK_CODE, alfa_rows)
+    assert list(matched.keys()) == [0]
+    assert matched[0].is_prior_output is False
+    assert set(ambiguous.keys()) == {0, 1}
 
 
 def test_layering_modules_do_not_import_luca_writer() -> None:

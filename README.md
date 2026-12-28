@@ -72,7 +72,7 @@ uv run bank2luca verify output/20261228_ekstre_luca_fis.xlsx --max-rows 400
 | `-p, --profile` | Banka profili adı veya TOML yolu (boşsa otomatik algılanır) |
 | `-b, --bank-account` | Varsayılan `102.*` hesap kodu (boşsa akıllı eşleştirme / numaralı menü) |
 | `--dry-run` | Diske hiçbir dosya yazmadan keşif ve katman önizlemesi yapar |
-| `--force` | Daha önce işlenmiş dosyaları yeniden işler |
+| `--force` | Daha önce SHA-256 ile atlanan dosyayı yeniden işler **ve bu çalıştırmadaki tüm ekstreler için önceki `output/*_luca*.xlsx` filtresini kapatır** (örtüşen ekstrelerde çift kayıt riski!) |
 | `--include-booked` | Güncel defterde kayıtlı görünen banka hareketlerini de işler |
 | `--no-llm` | Ollama LLM öneri katmanını kapatır |
 | `--no-auto-start-ollama` | Ollama kapalıysa arka planda otomatik `ollama serve` başlatmaz |
@@ -88,6 +88,7 @@ Bazı bankalar haftalık, bazıları aylık veya farklı sıklıkta işlendiğin
 - Defterde zaten kayıtlı olan hareketler **atlandı (`booked`)** olarak inceleme raporuna düşer (`Fiş No` bilgisiyle); **yalnızca henüz fişe girmemiş hareketler** Luca fişine yazılır.
 - Aynı gün ve aynı tutarda birden fazla hareket varsa (ör. ikisinden yalnızca biri işlenmişse) **yalnızca kayıtlı olan 1 satır** atlanır, diğeri işlenir.
 - `--include-booked` bayrağı verildiğinde bu ön-eleme kapanır; ancak defter indeksi çapraz `102.*` virman ve parçalı (FAST) grup-toplamı eşleştirmesi için arka planda kullanılmaya devam eder.
+- **Yeniden çalıştırma (`SHA-256` ve `--force`):** Değişmemiş bir ekstre aynı klasörde tekrar çalıştırıldığında `SHA-256` özeti sayesinde otomatik atlanır. `--force` bayrağı ekstreyi yeniden üretir, ancak o çalıştırmadaki **tüm ekstreler için** önceki `output/*_luca*.xlsx` ön-filtresini devre dışı bırakır; örtüşen ekstreler varsa çift kayıt riskini önlemek için yalnızca gerektiğinde kullanın.
 
 ### Pratik Kullanım İpuçları (Kaynaklar & Ön Kurulum)
 
