@@ -207,6 +207,8 @@ def _resolve_anchor_currency(
     header_currency: str,
     header_explicit: bool,
 ) -> tuple[str, bool]:
+    if header_explicit:
+        return header_currency, True
     line_hits = _extract_currency_tokens_from_amounts(_line_text(anchor.raw_words))
     if len(line_hits) == 1:
         return next(iter(line_hits)), True
