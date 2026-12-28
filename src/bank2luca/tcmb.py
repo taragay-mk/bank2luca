@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TCMB_TIMEOUT = 5.0
 MAX_TCMB_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
-DEFAULT_MAX_REWIND_DAYS = 10
+DEFAULT_MAX_REWIND_DAYS = 15
 DEFAULT_FAILURE_THRESHOLD = 2
 DEFAULT_DATE_MODE = "prev-business-day"
 VALID_DATE_MODES = ("prev-business-day", "same-day")
@@ -193,12 +193,22 @@ class TcmbRateClient:
             self._bulletins[iso_key] = result
             self._consecutive_failures = 0
             return candidate, result
+        if not self.circuit_open:
+            logger.warning(
+                "TCMB bülteni bulunamadı: başlangıç=%s, geri bakma=%d gün",
+                start_date.isoformat(),
+                self.max_rewind_days,
+            )
         return None
 
     def _try_fetch_candidate(self, candidate: date, url: str) -> dict[str, Decimal] | str | None:
         try:
             xml_bytes = self._fetcher(url, self.timeout)
-            return parse_tcmb_xml(xml_bytes)
+            rates = parse_tcmb_xml(xml_bytes)
+            if not rates:
+                self._record_failure()
+                return None
+            return rates
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return "not_found"

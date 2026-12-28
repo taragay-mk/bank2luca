@@ -30,6 +30,7 @@ __all__ = [
     "_direction_from_ba_flag",
     "_resolve_amount_and_direction",
     "apply_bank_currency_fallback",
+    "check_running_balance_continuity",
     "parse_statement_file",
     "parse_statement_file_with_warnings",
 ]
@@ -290,3 +291,62 @@ def apply_bank_currency_fallback(
         else:
             updated.append(row)
     return updated, changed
+
+
+def _score_balance_orientation(
+    bal_rows: Sequence[StatementRow],
+    tolerance: Decimal,
+) -> str:
+    fwd_ok = 0
+    rev_ok = 0
+    for prev_row, cur_row in zip(bal_rows, bal_rows[1:], strict=False):
+        assert prev_row.balance is not None and cur_row.balance is not None
+        if abs((prev_row.balance + cur_row.amount) - cur_row.balance) <= tolerance:
+            fwd_ok += 1
+        if abs((cur_row.balance + prev_row.amount) - prev_row.balance) <= tolerance:
+            rev_ok += 1
+    return "reverse" if rev_ok > fwd_ok else "forward"
+
+
+def _collect_balance_breaks(
+    ordered: Sequence[StatementRow],
+    tolerance: Decimal,
+) -> list[str]:
+    warnings: list[str] = []
+    for prev_row, cur_row in zip(ordered, ordered[1:], strict=False):
+        assert prev_row.balance is not None and cur_row.balance is not None
+        expected = prev_row.balance + cur_row.amount
+        delta = cur_row.balance - expected
+        if abs(delta) > tolerance:
+            warnings.append(
+                f"Bakiye süreklilik uyarısı (satır {cur_row.row_index}): "
+                f"beklenen={expected:.2f}, gerçekleşen={cur_row.balance:.2f}, fark={delta:.2f}"
+            )
+    return warnings
+
+
+def check_running_balance_continuity(
+    rows: Sequence[StatementRow],
+    *,
+    tolerance: Decimal = Decimal("0.01"),
+) -> list[str]:
+    """Ekstre `Bakiye` sütununu ileri/geri yönlü kontrol edip kopuş uyarıları döndürür."""
+    bal_rows = [row for row in rows if row.balance is not None]
+    if len(bal_rows) < 2:
+        return []
+    orientation = _score_balance_orientation(bal_rows, tolerance)
+    ordered = list(reversed(bal_rows)) if orientation == "reverse" else bal_rows
+    warnings = _collect_balance_breaks(ordered, tolerance)
+    opening = ordered[0].balance
+    closing = ordered[-1].balance
+    assert opening is not None and closing is not None
+    net_after_opening = sum((row.amount for row in ordered[1:]), Decimal("0.00"))
+    expected_closing = opening + net_after_opening
+    net_delta = closing - expected_closing
+    if abs(net_delta) > tolerance:
+        warnings.append(
+            f"Net bakiye tutarsızlığı ({orientation}): açılış={opening:.2f}, "
+            f"net={net_after_opening:.2f}, beklenen kapanış={expected_closing:.2f}, "
+            f"gerçekleşen kapanış={closing:.2f}, fark={net_delta:.2f}"
+        )
+    return warnings

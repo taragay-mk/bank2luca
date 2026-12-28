@@ -54,6 +54,7 @@ from bank2luca.statement_parser import (
     _direction_from_ba_flag,
     _resolve_amount_and_direction,
     apply_bank_currency_fallback,
+    check_running_balance_continuity,
     parse_statement_file,
     parse_statement_file_with_warnings,
 )
@@ -605,6 +606,35 @@ def _filter_duplicate_virmans(
             )
             review_items.append((row, updated_dec))
             skipped += 1
+            continue
+        spread = (
+            registry.find_fx_spread_match(
+                txn_date=row.txn_date,
+                bank_code=bank_account_code,
+                counter_code=decision.account_code,
+                tl_amount=tl_val,
+                direction=row.direction,
+            )
+            if registry is not None and decision.account_code.startswith("102")
+            else None
+        )
+        if spread is not None:
+            orig_file, orig_bank, orig_tl, diff_tl = spread
+            note = (
+                f"Döviz virman kur farkı (muhtemel 646/656 kontrolü): {diff_tl:.2f} TL "
+                f"({tl_val:.2f} TL ↔ {orig_tl:.2f} TL, karşı bacak: {orig_file} / {orig_bank})"
+            )
+            flagged = MatchDecision(
+                account_code=decision.account_code,
+                account_name=decision.account_name,
+                source=decision.source,
+                confidence=decision.confidence,
+                reason=_append_note(decision.reason, note),
+                review_required=True,
+                rule_id=decision.rule_id,
+            )
+            voucher_items.append((row, flagged))
+            review_items.append((row, flagged))
         else:
             voucher_items.append((row, decision))
             review_items.append((row, decision))
@@ -778,6 +808,8 @@ def _prepare_pipeline_context(
         warnings,
         preloaded_rows=preloaded_rows,
     )
+    if statement_path.suffix.lower() != ".pdf":
+        warnings.extend(check_running_balance_continuity(rows))
     rows, tcmb_map = _enrich_rows_with_tcmb(rows, tcmb_client)
     if tcmb_client is not None and tcmb_client.warning:
         warnings.append(tcmb_client.warning)

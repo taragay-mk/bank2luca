@@ -2,6 +2,21 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.10] - 2026-12-28
+
+### Added
+- `statement_parser.py`, `pipeline.py`: Add warning-level CSV/XLSX running-balance (`Bakiye`) continuity check (`check_running_balance_continuity`) supporting both chronological and reverse-chronological exports plus net statement continuity.
+- `virman_index.py`, `pipeline.py`: Add `IntraCompanyTransferRegistry.find_fx_spread_match()` to flag cross-currency `102 ↔ 102` spot-vs-TCMB spreads (`0.05 < |ΔTL| <= 3%`) for SMMM `646`/`656` review without auto-posting or relaxing `FX_TL_TOLERANCE = 0.05`.
+
+### Fixed
+- `tabular.py`: Normalize `\r\n` and `\r` line endings to `\n` in `_decode_csv_text()` so quoted multiline CSV fields behave identically across Windows and POSIX.
+- `virman_index.py`: Store `tl_amount` on `CrossStatementEntry` and make `_matches_entry_amount()` symmetric for `TRY ↔ EUR/USD` matching.
+- `tcmb.py`: Increase `DEFAULT_MAX_REWIND_DAYS` from `10` to `15` for multi-day Turkish holiday bridges, reject empty valid XML bulletins from caching, and log a warning when lookback exhausts without an open circuit breaker.
+
+### Tests
+- `tests/golden/`, `tests/test_golden_e2e.py`: Add `try_420_rows_multisheet` golden test verifying 400-row multi-sheet chunking never splits a 3-line AKPOS voucher across `Luca_Fis_01` and `Luca_Fis_02`.
+- `tests/test_v0610_accounting_hardening.py`: Add byte-level CRLF multiline CSV regression test and tests covering balance continuity, TCMB 12-day holiday rewind/empty XML/exhausted warning, and symmetric FX virman matching / `646`/`656` review flagging.
+
 ## [0.6.9] - 2026-12-28
 
 ### Fixed

@@ -1,0 +1,78 @@
+{
+  "Luca_Fis_01": {
+    "row_count": 398,
+    "voucher_count": 199,
+    "total_debit": "39800",
+    "total_credit": "39800",
+    "first_row": [
+      "BNK-20261202-0001",
+      "02.12.2026",
+      "Banka Ekstre Aktarımı",
+      "102.01.001",
+      "M001",
+      "02.12.2026",
+      "BETA PAZARLAMA tahsilat 001",
+      "101",
+      "0",
+      "",
+      "MF",
+      "TRY",
+      "",
+      ""
+    ],
+    "last_row": [
+      "BNK-20261202-0199",
+      "02.12.2026",
+      "Banka Ekstre Aktarımı",
+      "120.01.001",
+      "M199",
+      "02.12.2026",
+      "BETA PAZARLAMA tahsilat 199",
+      "0",
+      "299",
+      "",
+      "MF",
+      "TRY",
+      "",
+      ""
+    ]
+  },
+  "Luca_Fis_02": {
+    "row_count": 23,
+    "voucher_count": 11,
+    "total_debit": "1002.5",
+    "total_credit": "1002.5",
+    "first_row": [
+      "BNK-20261202-0200",
+      "02.12.2026",
+      "Banka Ekstre Aktarımı",
+      "102.01.001",
+      "M200",
+      "02.12.2026",
+      "tahsilat KS:2.50TL",
+      "500",
+      "0",
+      "",
+      "MF",
+      "TRY",
+      "",
+      ""
+    ],
+    "last_row": [
+      "BNK-20261203-0210",
+      "03.12.2026",
+      "Banka Ekstre Aktarımı",
+      "320.01.001",
+      "M210",
+      "03.12.2026",
+      "ALFA TEDARIK 210",
+      "50",
+      "0",
+      "",
+      "MF",
+      "TRY",
+      "",
+      ""
+    ]
+  }
+}
