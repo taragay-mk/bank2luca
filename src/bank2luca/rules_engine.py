@@ -6,6 +6,7 @@ import re
 import tomllib
 from collections.abc import Sequence
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -104,17 +105,14 @@ def load_rules_from_data(data: dict[str, Any]) -> list[Rule]:
     return sorted(rules, key=lambda r: (r.priority, r.rule_id))
 
 
-def load_rules_file(path: Path) -> list[Rule]:
-    """Belirli bir TOML dosyasından kuralları yükler."""
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    return load_rules_from_data(data)
+def _read_toml_file(path: Path) -> dict[str, Any]:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"TOML kural dosyası okunamadı ({path}): {exc}") from exc
 
 
-def load_effective_virman_tags(local_rules_path: Path | None = None) -> tuple[str, ...]:
-    """Yerel `rules/local_rules.toml` içindeki `[virman].tags` listesini döndürür."""
-    if local_rules_path is None or not local_rules_path.is_file():
-        return ()
-    data = tomllib.loads(local_rules_path.read_text(encoding="utf-8"))
+def _extract_virman_tags_from_data(data: dict[str, Any]) -> tuple[str, ...]:
     virman_cfg = data.get("virman", {})
     if not isinstance(virman_cfg, dict):
         return ()
@@ -129,18 +127,48 @@ def load_effective_virman_tags(local_rules_path: Path | None = None) -> tuple[st
     return tuple(seen)
 
 
+def _merge_rules_with_local(local_data: dict[str, Any] | None) -> list[Rule]:
+    merged: dict[str, Rule] = {}
+    for rule in load_rules_from_data(load_default_rules_data()):
+        merged[rule.rule_id] = rule
+    if local_data is not None:
+        for rule in load_rules_from_data(local_data):
+            merged[rule.rule_id] = rule
+    return sorted(merged.values(), key=lambda r: (r.priority, r.rule_id))
+
+
+def load_rules_file(path: Path) -> list[Rule]:
+    """Belirli bir TOML dosyasından kuralları yükler."""
+    return load_rules_from_data(_read_toml_file(path))
+
+
+def load_effective_rules_and_virman_tags(
+    local_rules_path: Path | None = None,
+) -> tuple[list[Rule], tuple[str, ...]]:
+    """`rules/local_rules.toml` dosyasını tek sefer okuyup kural ve virman etiketlerini döndürür."""
+    local_data = (
+        _read_toml_file(local_rules_path)
+        if local_rules_path is not None and local_rules_path.is_file()
+        else None
+    )
+    rules = _merge_rules_with_local(local_data)
+    tags = _extract_virman_tags_from_data(local_data) if local_data is not None else ()
+    return rules, tags
+
+
+def load_effective_virman_tags(local_rules_path: Path | None = None) -> tuple[str, ...]:
+    """Yerel `rules/local_rules.toml` içindeki `[virman].tags` listesini döndürür."""
+    _, tags = load_effective_rules_and_virman_tags(local_rules_path)
+    return tags
+
+
 def load_effective_rules(local_rules_path: Path | None = None) -> list[Rule]:
     """Varsayılan gömülü kuralları ve varsa yerel kuralları birleştirir.
 
     Aynı `rule_id` değerine sahip yerel kurallar varsayılan kuralı ezer.
     """
-    merged: dict[str, Rule] = {}
-    for rule in load_rules_from_data(load_default_rules_data()):
-        merged[rule.rule_id] = rule
-    if local_rules_path and local_rules_path.is_file():
-        for rule in load_rules_file(local_rules_path):
-            merged[rule.rule_id] = rule
-    return sorted(merged.values(), key=lambda r: (r.priority, r.rule_id))
+    rules, _ = load_effective_rules_and_virman_tags(local_rules_path)
+    return rules
 
 
 def _amount_in_range(amount: Decimal, rule: Rule) -> bool:
@@ -149,16 +177,22 @@ def _amount_in_range(amount: Decimal, rule: Rule) -> bool:
     return not (rule.max_amount is not None and amount > rule.max_amount)
 
 
+@lru_cache(maxsize=128)
+def _compile_rule_regex(pattern: str) -> re.Pattern[str] | None:
+    try:
+        return re.compile(pattern, flags=re.IGNORECASE)
+    except re.error:
+        return None
+
+
 def _rule_matches_text(folded_text: str, raw_text: str, rule: Rule) -> bool:
     if not rule.keywords and not rule.regex:
         return False
     if rule.keywords and any(kw in folded_text for kw in rule.keywords):
         return True
     if rule.regex:
-        try:
-            return re.search(rule.regex, raw_text, flags=re.IGNORECASE) is not None
-        except re.error:
-            return False
+        compiled = _compile_rule_regex(rule.regex)
+        return compiled is not None and compiled.search(raw_text) is not None
     return False
 
 

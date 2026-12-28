@@ -624,7 +624,7 @@ def test_group_sum_split_transfer_matches_booked_331_and_cross_102_with_zero_llm
         assert rev_ws.cell(row=row_idx, column=9).value == "ORTAKLARA BORCLAR"
         assert rev_ws.cell(row=row_idx, column=12).value == "EVET"
         note = str(rev_ws.cell(row=row_idx, column=13).value)
-        assert "Aynı gün grup toplamı eşleşmesi (4 parça = 350.000,00)" in note
+        assert "Aynı gün grup toplamı eşleşmesi (4 parça = 350.000,00 TRY)" in note
 
     # 2) CrossStatementIndex: diğer bankada tekil 102.02.001 bacağıyla eşleşme
     cross = CrossStatementIndex()
@@ -668,7 +668,7 @@ def test_group_sum_split_transfer_matches_booked_331_and_cross_102_with_zero_llm
     assert all(d.account_code == "102.02.001" for _, d in resolved_cross)
     assert all(d.review_required is True for _, d in resolved_cross)
     assert all(
-        "Aynı gün grup toplamı eşleşmesi (2 parça = 250.000,00)" in d.reason
+        "Aynı gün grup toplamı eşleşmesi (2 parça = 250.000,00 TRY)" in d.reason
         for _, d in resolved_cross
     )
 

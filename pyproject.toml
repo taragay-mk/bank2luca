@@ -66,4 +66,4 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "UP", "B", "SIM", "C901"]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 12
+max-complexity = 10

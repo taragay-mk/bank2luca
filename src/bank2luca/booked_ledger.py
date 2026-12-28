@@ -7,7 +7,7 @@ import zipfile
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
@@ -75,7 +75,7 @@ class BookedLedgerIndex:
 
     def __init__(self) -> None:
         self._buckets: dict[tuple[str, date, str], list[BookedEntry]] = defaultdict(list)
-        self._counter_entries: list[BookedEntry] = []
+        self._counter_buckets: dict[tuple[str, date], list[BookedEntry]] = defaultdict(list)
         self._total = 0
 
     def __len__(self) -> int:
@@ -105,7 +105,7 @@ class BookedLedgerIndex:
         amount = quantize_money(abs(entry.amount_tl))
         if not code or code.startswith("102") or amount <= Decimal("0.00"):
             return False
-        self._counter_entries.append(
+        self._counter_buckets[(entry.direction, entry.entry_date)].append(
             BookedEntry(
                 account_code=code,
                 entry_date=entry.entry_date,
@@ -252,12 +252,22 @@ class BookedLedgerIndex:
         self,
         clean_bank: str,
         opposite_dir: str,
+        txn_date: date,
+        day_tolerance: int,
     ) -> list[BookedEntry]:
         candidates: list[BookedEntry] = []
-        for (acc_code, _entry_date, entry_dir), entries in self._buckets.items():
-            if acc_code != clean_bank and entry_dir == opposite_dir:
+        for (acc_code, entry_date, entry_dir), entries in self._buckets.items():
+            if (
+                acc_code != clean_bank
+                and entry_dir == opposite_dir
+                and abs((txn_date - entry_date).days) <= day_tolerance
+            ):
                 candidates.extend(entries)
-        candidates.extend(e for e in self._counter_entries if e.direction == opposite_dir)
+        for delta in range(-day_tolerance, day_tolerance + 1):
+            day_key = (opposite_dir, txn_date + timedelta(days=delta))
+            entries = self._counter_buckets.get(day_key)
+            if entries:
+                candidates.extend(entries)
         return candidates
 
     def find_group_total_counter_account(
@@ -276,9 +286,13 @@ class BookedLedgerIndex:
             return None
         opposite_dir = "out" if direction == "in" else "in"
         hits: list[str] = []
-        for entry in self._iter_group_candidates(bank_account_code.strip(), opposite_dir):
-            if abs((txn_date - entry.entry_date).days) > day_tolerance:
-                continue
+        candidates = self._iter_group_candidates(
+            bank_account_code.strip(),
+            opposite_dir,
+            txn_date,
+            max(0, day_tolerance),
+        )
+        for entry in candidates:
             if abs(entry.amount_tl - target_tl) <= amount_tolerance:
                 hits.append(entry.account_code)
                 if len(hits) > 1:
