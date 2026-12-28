@@ -2,6 +2,16 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.5] - 2026-12-28
+
+### Security & Hardening
+- `tcmb.py`: HTTPS yönlendirme kısıtı ve maksimum yanıt boyutu (2 MiB) sınırı.
+- `safe_xml.py`: İç içe ZIP gezginine `max_members` ve kümülatif bayt bütçesi.
+- `memory.py`: Hariç tutulan hesapta ikincil açık adaya düşme desteği.
+- `auto_discover.py`: Arşiv taşımasında aynı adlı dosya üzerine yazmayı önleyen sayaç.
+- `workspace.py`: `init_profile_file()` için atomik `.tmp` → `replace()` yazımı.
+- `pdf_reader.py`: Modül seviyesi ön-derlenmiş regex desenleri.
+
 ## [0.6.4] - 2026-12-28
 
 ### Added
