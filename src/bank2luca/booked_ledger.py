@@ -140,28 +140,21 @@ def _pair_by_predicate(
 
 
 def _has_uncertain_unpaired_overlap(
-    auth_toks: Sequence[set[str]],
-    prior_toks: Sequence[set[str]],
+    auth_count: int,
+    prior_count: int,
     used_auth: set[int],
     used_prior: set[int],
 ) -> bool:
-    unpaired_auth = [i for i in range(len(auth_toks)) if i not in used_auth]
-    unpaired_prior = [i for i in range(len(prior_toks)) if i not in used_prior]
-    for a_idx in unpaired_auth:
-        for p_idx in unpaired_prior:
-            a_set = auth_toks[a_idx]
-            p_set = prior_toks[p_idx]
-            proven_distinct = bool(a_set) and bool(p_set) and not _tokens_overlap(a_set, p_set)
-            if not proven_distinct:
-                return True
-    return False
+    unpaired_auth = len(used_auth) < auth_count
+    unpaired_prior = len(used_prior) < prior_count
+    return unpaired_auth and unpaired_prior
 
 
 def _pair_prior_with_auth_detailed(
     auth_entries: Sequence[BookedEntry],
     prior_entries: Sequence[BookedEntry],
 ) -> tuple[dict[int, int], list[int], bool]:
-    """Prior kayıtları eşler; token çatışmasıyla ayrılamayan eşleşmemiş çiftleri işaretler."""
+    """Prior kayıtları eşler; eşleşmeyen her auth/prior birlikteliğini incelemeye işaretler."""
     if not auth_entries or not prior_entries:
         return {}, list(range(len(prior_entries))), False
     auth_keys = [set(_scoped_voucher_keys(e)) for e in auth_entries]
@@ -198,7 +191,9 @@ def _pair_prior_with_auth_detailed(
         lambda a_idx, _a, p_idx, _p: not auth_toks[a_idx] and not prior_toks[p_idx],
     )
     kept_prior = [i for i in range(len(prior_entries)) if i not in used_prior]
-    uncertain = _has_uncertain_unpaired_overlap(auth_toks, prior_toks, used_auth, used_prior)
+    uncertain = _has_uncertain_unpaired_overlap(
+        len(auth_entries), len(prior_entries), used_auth, used_prior
+    )
     return auth_to_prior, kept_prior, uncertain
 
 

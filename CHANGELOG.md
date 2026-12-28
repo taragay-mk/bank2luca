@@ -2,6 +2,14 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.14] - 2026-12-29
+
+### Fixed
+- `booked_ledger.py`: Simplified `_has_uncertain_unpaired_overlap` to flag **any** `(account, date, direction, amount)` bucket where both an unpaired authoritative ledger entry and an unpaired prior-output entry remain — even when descriptions differ — preventing silent suppression after reworded Luca imports.
+
+### Tests
+- `tests/test_v0611_booked_and_reversal_safety.py`: Updated unrelated equal-payments test (`MEHMET` + `ALFA`) to assert `review_count == 2` with `UNCERTAIN_PRIOR_OVERLAP_REASON`, and added `test_reworded_imported_description_flags_review` covering `"OFIS KIRA ODEMESI"` and `"GAMMA LOJISTIK LTD"` reworded imports (230 passing tests).
+
 ## [0.6.13] - 2026-12-29
 
 ### Fixed
