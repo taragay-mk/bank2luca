@@ -2,6 +2,15 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.4] - 2026-12-28
+
+### Added
+- Add cross-platform headless LibreOffice discovery (`auto_discover.find_libreoffice_binary()`) supporting Linux (`PATH`), Windows 11 (`soffice.com`/`soffice`/`libreoffice` on `PATH` plus `ProgramFiles`/`ProgramFiles(x86)` standard paths), and macOS (`/Applications/LibreOffice.app/Contents/MacOS/soffice`), with OS-neutral fallback messaging and unit tests (#31).
+- Add standalone GitHub Pages product showcase page at `docs/index.html` with interactive layer filters, tabbed quickstart snippets, and synthetic sample data (#31).
+
+### Documentation
+- Document the 1-1 multiset booked-ledger pre-filter (handling mixed weekly/monthly bank entry frequencies without trimming statements) and 3-step usage tips (source files, preferred Ollama models `gemma4`/`qwen2.5`/`qwen3`/`phi4-mini`/`llama3`, Windows `winget` LibreOffice hint, `--dry-run` workflow) in `README.md` (#31).
+
 ## [0.6.3] - 2026-12-28
 
 ### Fixed & Hardened
