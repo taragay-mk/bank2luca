@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from bank2luca.luca_writer import quantize_money
 from bank2luca.models import MatchDecision, StatementRow
 from bank2luca.normalization import extract_distinctive_tokens
 from bank2luca.rules_engine import (
@@ -14,6 +13,7 @@ from bank2luca.rules_engine import (
     is_fee_reversal_description,
 )
 from bank2luca.sanitizer import normalize_matching_key
+from bank2luca.tabular import quantize_money
 
 REVERSAL_PREFIX_RE = re.compile(
     r"^\s*(?:ters\s+i[şs]lem|iptal(?:\s+i[şs]lemi)?)\s*[-:]?\s*",
@@ -128,7 +128,7 @@ def partition_reversal_pairs(
                         source="reversal_pair",
                         confidence=1.0,
                         reason=(
-                            f"Aynı gün banka içi ters işlem çifti "
+                            f"±1 gün banka içi ters işlem çifti "
                             f"(Satır {row.row_index} ↔ Satır {partner.row_index}, "
                             "net 0,00 TL) — atlandı"
                         ),

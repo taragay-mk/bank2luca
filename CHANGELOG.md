@@ -2,6 +2,20 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.11] - 2026-12-29
+
+### Fixed
+- `booked_ledger.py`, `pipeline.py`, `cli.py`: Deduplicated prior `output/*_luca*.xlsx` filtering in `BookedLedgerIndex` (tracking authoritative and unimported prior counts separately with `max(authoritative_count, unimported_prior_count)` and skipping prior vouchers whose `(entry_date, evrak_no)` / `(entry_date, entry_no)` already exist in the authoritative ledger), preventing double-posting across overlapping statements without double-counting after import. Rows suppressed solely via prior output record `"Önceki bank2luca çıktısında mevcut"`.
+- `pipeline.py`: Reordered Pass 2 so booked filtering runs **before** `±1` day reversal pairing, ensuring refunds of already-booked payments remain unpaired and are properly vouchered.
+- `booked_ledger.py`, `pipeline.py`: Added normalized token-based disambiguation (`resolve_booked_matches`) for same-amount same-day booked matches; unique counterparty matches consume the matching row while ambiguous ties stay vouchered and flagged with `review_required=True` (`"Aynı gün/tutarlı birden fazla işlem — defter eşleştirmesi belirsiz"`).
+
+### Changed
+- `tabular.py`, `luca_writer.py`, `booked_ledger.py`, `reversal_pairs.py`, `virman_index.py`: Moved `quantize_money` from `luca_writer.py` (Layer 5) down to `tabular.py` (Layer 1) with a backwards-compatible re-export (`luca_writer` fan-in reduced from `6` to `3`).
+- `reversal_pairs.py`, `docs/ARCHITECTURE.md`: Updated reversal reason wording to `±1 gün` / `±1 day`, reordered the Mermaid flow so Group-Sum Pass 3 precedes LLM fallback, and synced AST-verified fan-in counts (`models`: `22`, `tabular`: `20`, `normalization`: `10`, `luca_writer`: `3`).
+
+### Tests
+- `tests/test_v0611_booked_and_reversal_safety.py`: Added 7 regression tests covering overlapping cumulative statements, post-import deduplication (matching and reassigned voucher numbers), booked payment + next-day refund ordering, unique and ambiguous same-amount matching, layering (`luca_writer` not imported by Layer 2/3 modules), and `±1 gün` reversal wording.
+
 ## [0.6.10] - 2026-12-28
 
 ### Added

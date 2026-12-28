@@ -9,13 +9,20 @@ import re
 import warnings
 from collections.abc import Sequence
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from openpyxl import load_workbook
 
+from bank2luca.models import TWO_DP
 from bank2luca.text_safety import clean_doc_no
+
+
+def quantize_money(value: Decimal) -> Decimal:
+    """Tutarı 2 ondalık haneye (`ROUND_HALF_UP`) yuvarlar."""
+    return value.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
 
 logger = logging.getLogger(__name__)
 
