@@ -31,7 +31,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Run tests with pytest
-        run: uv run pytest -v
+        run: uv run pytest -v --cov=bank2luca --cov-report=term-missing
 
   test-matrix:
     strategy:

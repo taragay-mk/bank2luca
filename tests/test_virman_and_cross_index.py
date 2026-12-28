@@ -529,3 +529,179 @@ def test_cross_index_fx_row_matches_booked_try_ledger_within_3_percent() -> None
         currency="TRY",
     )
     assert index.find_counter_leg("102.06.0001", try_row) is None
+
+
+def test_group_sum_split_transfer_matches_booked_331_and_cross_102_with_zero_llm(
+    tmp_path: Path,
+) -> None:
+    """Aynı gün 3×100k + 1×50k = 350k parçalı transfer tekil 331/102'ye 0 LLM bağlanır."""
+    from bank2luca.booked_ledger import BookedEntry, BookedLedgerIndex
+    from bank2luca.models import UNMATCHED_FALLBACK_CODE, JournalEntry, MatchDecision
+    from bank2luca.pipeline import run_statement_pipeline
+    from bank2luca.virman_index import resolve_group_sum_matches
+
+    # 1) BookedLedgerIndex: tekil 331.* (Borç 350.000 TL) -> 4 parçalı banka çıkışı (0 LLM)
+    ws = WorkspacePaths.from_root(tmp_path)
+    ws.ensure_dirs()
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="102.01.001", name="ORNEK BANKA TRY", currency="TRY"),
+            AccountInfo(code="102.02.001", name="IKINCI BANKA TRY", currency="TRY"),
+            AccountInfo(code="331.01.001", name="ORTAKLARA BORCLAR", currency="TRY"),
+        ]
+    )
+    chart.save_cache(ws.accounts_cache_path)
+
+    booked = BookedLedgerIndex()
+    booked.add_journal_entries(
+        [
+            JournalEntry(
+                entry_no="5001",
+                entry_date=date(2026, 9, 15),
+                account_code="331.01.001",
+                account_name="ORTAKLARA BORCLAR",
+                description="Ortak odemesi",
+                debit=Decimal("350000.00"),
+                credit=Decimal("0.00"),
+                source="demo-yevmiye.xlsx",
+            ),
+            JournalEntry(
+                entry_no="5001",
+                entry_date=date(2026, 9, 15),
+                account_code="102.01.001",
+                account_name="ORNEK BANKA TRY",
+                description="Ortak odemesi",
+                debit=Decimal("0.00"),
+                credit=Decimal("350000.00"),
+                source="demo-yevmiye.xlsx",
+            ),
+        ]
+    )
+
+    stmt = tmp_path / "parcali_fast.csv"
+    stmt.write_text(
+        "\n".join(
+            [
+                "Tarih;Açıklama;Tutar",
+                "15.09.2026;ORNEK ORTAK ODEMESI FAST;-100.000,00",
+                "15.09.2026;ORNEK ORTAK ODEMESI FAST;-100.000,00",
+                "15.09.2026;ORNEK ORTAK ODEMESI FAST;-100.000,00",
+                "15.09.2026;ORNEK ORTAK ODEMESI FAST;-50.000,00",
+            ]
+        ),
+        encoding="utf-8-sig",
+    )
+
+    class _FailIfCalledLlm:
+        warning = ""
+        llm_calls = 0
+        llm_prompt_tokens = 0
+        llm_completion_tokens = 0
+        llm_total_tokens = 0
+
+        def reset_stats(self) -> None:
+            return None
+
+        def suggest_account(self, *_args: object, **_kwargs: object) -> None:
+            raise AssertionError("LLM çağrılmamalıydı!")
+
+    res = run_statement_pipeline(
+        statement_path=stmt,
+        profile=load_profile("signed_amount", workspace=ws),
+        workspace=ws,
+        bank_account_code="102.01.001",
+        llm_client=_FailIfCalledLlm(),  # type: ignore[arg-type]
+        booked_ledger=booked,
+        include_booked=True,
+    )
+    assert res.llm_used == 0
+    assert res.unmatched_count == 0
+    assert res.review_count == 4
+    rev_wb = load_workbook(res.review_report_path)
+    rev_ws = rev_wb["Inceleme_Raporu"]
+    for row_idx in range(2, 6):
+        assert rev_ws.cell(row=row_idx, column=8).value == "331.01.001"
+        assert rev_ws.cell(row=row_idx, column=9).value == "ORTAKLARA BORCLAR"
+        assert rev_ws.cell(row=row_idx, column=12).value == "EVET"
+        note = str(rev_ws.cell(row=row_idx, column=13).value)
+        assert "Aynı gün grup toplamı eşleşmesi (4 parça = 350.000,00)" in note
+
+    # 2) CrossStatementIndex: diğer bankada tekil 102.02.001 bacağıyla eşleşme
+    cross = CrossStatementIndex()
+    cross.add_booked_entries(
+        [
+            BookedEntry(
+                account_code="102.02.001",
+                entry_date=date(2026, 9, 16),
+                direction="in",
+                amount_tl=Decimal("250000.00"),
+                source_file="ikinci_banka.csv",
+            )
+        ]
+    )
+    split_rows = [
+        (
+            StatementRow(
+                row_index=i,
+                txn_date=date(2026, 9, 15),
+                description="DENEME PARCALI AKTARIM",
+                amount=amt,
+                direction="out",
+                currency="TRY",
+            ),
+            MatchDecision(
+                account_code=UNMATCHED_FALLBACK_CODE,
+                source="unmatched",
+                confidence=0.0,
+                reason="unmatched",
+                review_required=True,
+            ),
+        )
+        for i, amt in enumerate((Decimal("-100000.00"), Decimal("-150000.00")), start=1)
+    ]
+    resolved_cross = resolve_group_sum_matches(
+        split_rows,
+        "102.01.001",
+        chart=chart,
+        cross_statement_index=cross,
+    )
+    assert all(d.account_code == "102.02.001" for _, d in resolved_cross)
+    assert all(d.review_required is True for _, d in resolved_cross)
+    assert all(
+        "Aynı gün grup toplamı eşleşmesi (2 parça = 250.000,00)" in d.reason
+        for _, d in resolved_cross
+    )
+
+    # 3) Eşleşme yok veya belirsiz (iki farklı 331.* aynı toplamda) -> 999.99.999 kalır
+    no_match = resolve_group_sum_matches(
+        split_rows,
+        "102.01.001",
+        chart=chart,
+        booked_ledger=BookedLedgerIndex(),
+    )
+    assert all(d.account_code == UNMATCHED_FALLBACK_CODE for _, d in no_match)
+
+    ambig_ledger = BookedLedgerIndex()
+    ambig_ledger.add_counter_entry(
+        BookedEntry(
+            account_code="331.01.001",
+            entry_date=date(2026, 9, 15),
+            direction="in",
+            amount_tl=Decimal("250000.00"),
+        )
+    )
+    ambig_ledger.add_counter_entry(
+        BookedEntry(
+            account_code="331.01.002",
+            entry_date=date(2026, 9, 15),
+            direction="in",
+            amount_tl=Decimal("250000.00"),
+        )
+    )
+    ambig_res = resolve_group_sum_matches(
+        split_rows,
+        "102.01.001",
+        chart=chart,
+        booked_ledger=ambig_ledger,
+    )
+    assert all(d.account_code == UNMATCHED_FALLBACK_CODE for _, d in ambig_res)
