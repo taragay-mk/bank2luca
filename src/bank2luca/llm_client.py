@@ -122,12 +122,15 @@ def _start_ollama_serve() -> bool:
     ollama_bin = shutil.which("ollama")
     if ollama_bin is None:
         return False
-    subprocess.Popen(
-        [ollama_bin, "serve"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    try:
+        subprocess.Popen(
+            [ollama_bin, "serve"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
     return True
 
 

@@ -2,6 +2,27 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.6] - 2026-12-28
+
+### Fixed
+- `tabular.py`, `booked_ledger.py`, `journal_learner.py`: Read all XLSX sheets (`read_xlsx_all_sheets`) in `parse_prior_luca_output_xlsx`, `parse_luca_muavin_xlsx`, and `parse_luca_yevmiye_xlsx` so chunked multi-sheet exports are fully deduplicated and ingested.
+- `statement_parser.py`, `pipeline.py`, `cli.py`: Surface dropped statement-row anomalies (`bad_date`, `bad_amount`, `both_debit_credit`) as warnings via `parse_statement_file_with_warnings` while separating benign blank/zero rows.
+- `models.py`, `statement_parser.py`, `pdf_reader.py`: Track `StatementRow.currency_explicit` so `apply_bank_currency_fallback` preserves explicit `TRY` rows; detect PDF header/amount currency and warn on unresolved FX symbols instead of hardcoding `"TRY"`.
+- `auto_discover.py`: Isolate LibreOffice `.xls` conversion inside a `tempfile.TemporaryDirectory()`, verify `proc.returncode == 0`, handle `OSError`, guard leading-`-` filenames, and move `.xlsx` / archive `.xls` only after conversion succeeds.
+- `reversal_pairs.py`: Require matching currency in `is_matching_reversal_pair` and reject empty-counterparty refund pairings unless both rows share an explicit `reference`.
+- `journal_learner.py`: Drop `date.today()` fallbacks in `read_edefter_xml_bytes` and `_extract_yevmiye_row_checked` (skipping + warning on unparseable dates); group `parse_luca_yevmiye_xlsx` by `(entry_date, entry_no)`; handle UTF-16 BOM / NUL stripping in `is_yevmiye_xml_member`; cap standalone XML reads at `MAX_ZIP_MEMBER_BYTES`.
+- `tabular.py`, `auto_discover.py`, `sanitizer.py`: Support quoted multiline CSV fields via `io.StringIO(..., newline="")` and check the first non-empty line for delimiter fallback; use bounded sample reads (with UTF-8 tail trimming in `detect_csv_encoding`); add `allow_thousands_dot=False` when parsing FX rates so 3-decimal rates (e.g. `34.125`) are preserved.
+- `booked_ledger.py`: Restrict `_is_muavin_summary_row` to anchored patterns and exclude the description column so real transactions containing words like `"devir"` or `"toplam:"` are retained.
+- `luca_writer.py`, `pipeline.py`: Guard `_build_akpos_lines` to `TRY` only and surface skipped zero-amount line counts via `build_voucher_lines_with_stats`.
+- `text_safety.py`: Replace `value != value` with `not math.isfinite(value)` in `normalize_doc_no`.
+
+### Changed
+- `workspace.py`, `memory.py`, `chart.py`, `tcmb.py`: Consolidate atomic writes into `atomic_write_text` using `tempfile.NamedTemporaryFile(dir=target.parent, delete=False)` with `except BaseException:` cleanup and re-raise.
+- `llm_client.py`: Catch `OSError` in `_start_ollama_serve` and return `False`.
+- `safe_xml.py`: Replace Turkish message substring matching in `iter_zip_xml_members` with a dedicated `_ZipLimitError(ValueError)`.
+- `cli.py`: Warn with the filename when pass-1 cross-statement indexing skips an unreadable statement.
+- `memory.py`: Merge `bank_map` non-destructively (preserving existing keys) in `import_from`.
+
 ## [0.6.5] - 2026-12-28
 
 ### Security & Hardening

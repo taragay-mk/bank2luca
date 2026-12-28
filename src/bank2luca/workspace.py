@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,14 +102,29 @@ def load_profile(
     return profile_from_dict(data, fallback_name=name)
 
 
-def _atomic_write_text(target: Path, content: str) -> None:
-    tmp_path = target.with_suffix(f"{target.suffix}.tmp")
+def atomic_write_text(target: Path, content: str, *, encoding: str = "utf-8") -> None:
+    """Hedef dosyaya aynı dizinde benzersiz geçici dosya üzerinden atomik yazım yapar."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
     try:
-        tmp_path.write_text(content, encoding="utf-8")
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
         tmp_path.replace(target)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
         raise
+
+
+_atomic_write_text = atomic_write_text
 
 
 def init_profile_file(

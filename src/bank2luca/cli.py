@@ -63,7 +63,7 @@ from bank2luca.pipeline import (
     apply_bank_currency_fallback,
     build_cross_statement_index,
     load_or_refresh_chart,
-    parse_statement_file,
+    parse_statement_file_with_warnings,
     run_statement_pipeline,
 )
 from bank2luca.tcmb import DEFAULT_DATE_MODE, VALID_DATE_MODES, TcmbRateClient
@@ -377,6 +377,46 @@ def _handle_foreign_statements(
     return [s for s in discovered.statements if s not in foreign_set]
 
 
+def _parse_pass1_statement(
+    stmt: Path,
+    workspace: WorkspacePaths,
+    chart: ChartOfAccounts,
+    memory: MemoryStore,
+    configured_code: str,
+    profile_override: str | None,
+) -> tuple[str, list, tuple[str, ...]] | None:
+    p_name = profile_override or detect_statement_profile(stmt)
+    prof = load_profile(p_name, workspace=workspace)
+    b_code = configured_code or prof.bank_account_code
+    if not b_code:
+        b_code_hit, _ = match_bank_account_candidates(
+            stmt,
+            chart,
+            learned_bank_map=memory.bank_map,
+        )
+        b_code = b_code_hit.code if b_code_hit is not None else ""
+    if not b_code:
+        return None
+    stmt_warnings: list[str] = []
+    if stmt.suffix.lower() == ".pdf":
+        pdf_res = read_pdf_statement(stmt)
+        rows = pdf_res.rows
+        stmt_warnings.extend(pdf_res.warnings)
+    else:
+        rows, parse_warnings = parse_statement_file_with_warnings(stmt, prof)
+        stmt_warnings.extend(parse_warnings)
+    if b_code in chart:
+        bank_curr, bank_curr_explicit = chart.account_currency(b_code)
+        if bank_curr_explicit and bank_curr != "TRY":
+            rows, inferred = apply_bank_currency_fallback(rows, bank_curr)
+            if inferred > 0:
+                stmt_warnings.append(
+                    f"{inferred} satırın para birimi mizan 102 hesabından "
+                    f"{bank_curr} olarak güncellendi."
+                )
+    return b_code, rows, tuple(stmt_warnings)
+
+
 def _build_auto_cross_index(
     active_statements: list[Path],
     workspace: WorkspacePaths,
@@ -393,38 +433,25 @@ def _build_auto_cross_index(
     if chart is not None and len(chart) > 0:
         for stmt in active_statements:
             try:
-                p_name = profile_override or detect_statement_profile(stmt)
-                prof = load_profile(p_name, workspace=workspace)
-                b_code = configured_code or prof.bank_account_code
-                if not b_code:
-                    b_code_hit, _ = match_bank_account_candidates(
-                        stmt,
-                        chart,
-                        learned_bank_map=memory.bank_map,
-                    )
-                    b_code = b_code_hit.code if b_code_hit is not None else ""
-                if not b_code:
-                    continue
-                stmt_warnings: list[str] = []
-                if stmt.suffix.lower() == ".pdf":
-                    pdf_res = read_pdf_statement(stmt)
-                    rows = pdf_res.rows
-                    stmt_warnings.extend(pdf_res.warnings)
-                else:
-                    rows = parse_statement_file(stmt, prof)
-                if b_code in chart:
-                    bank_curr, bank_curr_explicit = chart.account_currency(b_code)
-                    if bank_curr_explicit and bank_curr != "TRY":
-                        rows, inferred = apply_bank_currency_fallback(rows, bank_curr)
-                        if inferred > 0:
-                            stmt_warnings.append(
-                                f"{inferred} satırın para birimi mizan 102 hesabından "
-                                f"{bank_curr} olarak güncellendi."
-                            )
-                parsed_cache[stmt] = (rows, tuple(stmt_warnings))
-                pass1_batches.append((b_code, rows, stmt.name))
-            except (*PDF_READ_ERRORS, KeyError):
+                parsed = _parse_pass1_statement(
+                    stmt,
+                    workspace,
+                    chart,
+                    memory,
+                    configured_code,
+                    profile_override,
+                )
+            except (*PDF_READ_ERRORS, KeyError) as exc:
+                console.print(
+                    f"[yellow]Uyarı:[/yellow] Ön-tarama (çapraz virman indeksi) sırasında "
+                    f"atlandı: {stmt.name} ({exc})"
+                )
                 continue
+            if parsed is None:
+                continue
+            b_code, rows, stmt_warnings = parsed
+            parsed_cache[stmt] = (rows, stmt_warnings)
+            pass1_batches.append((b_code, rows, stmt.name))
     index = build_cross_statement_index(
         pass1_batches,
         booked_ledger=booked_ledger,

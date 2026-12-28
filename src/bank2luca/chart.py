@@ -28,6 +28,7 @@ from bank2luca.tabular import (
     map_header_indices,
     read_tabular_rows,
 )
+from bank2luca.workspace import atomic_write_text
 
 ACCOUNT_CODE_RE = re.compile(r"^\d{3}(?:[.\-/][A-Za-z0-9çğıöşüÇĞİÖŞÜ_]+)*$")
 DIGITS_RUN_RE = re.compile(r"\d{5,}")
@@ -455,15 +456,12 @@ class ChartOfAccounts:
 
     def save_cache(self, path: Path) -> Path:
         """Hesap planını `accounts_cache.json` biçiminde kaydeder."""
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": 1,
             "count": len(self._accounts),
             "accounts": [acc.to_dict() for acc in self.all_accounts()],
         }
-        tmp_path = path.with_suffix(f"{path.suffix}.tmp")
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_path.replace(path)
+        atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
         return path
 
     @classmethod

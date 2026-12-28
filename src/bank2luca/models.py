@@ -79,6 +79,7 @@ class StatementRow:
     is_fx_exchange: bool = False
     commission_amount: Decimal | None = None
     commission_account_code: str = ""
+    currency_explicit: bool = False
 
     @property
     def abs_amount(self) -> Decimal:

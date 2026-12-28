@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -66,7 +67,7 @@ def test_b_linux_xls_conversion_and_dry_run(
         run_calls.append(list(cmd))
         # Çıkış xlsx dosyasını üret
         Path(cmd[-1]).with_suffix(".xlsx").write_bytes(b"fake xlsx")
-        return object()
+        return subprocess.CompletedProcess(args=cmd, returncode=0)
 
     monkeypatch.setattr(discover_mod.subprocess, "run", fake_run)
 

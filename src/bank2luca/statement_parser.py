@@ -31,6 +31,7 @@ __all__ = [
     "_resolve_amount_and_direction",
     "apply_bank_currency_fallback",
     "parse_statement_file",
+    "parse_statement_file_with_warnings",
 ]
 
 
@@ -38,6 +39,13 @@ def _cell_at(row: Sequence[Any], idx: int | None) -> Any:
     if idx is None or idx >= len(row):
         return None
     return row[idx]
+
+
+def _is_blank_or_dash(value: Any) -> bool:
+    if value is None:
+        return True
+    text = str(value).strip()
+    return not text or text in ("-", "—")
 
 
 def _direction_from_ba_flag(raw_flag: Any) -> str | None:
@@ -54,46 +62,91 @@ def _direction_from_ba_flag(raw_flag: Any) -> str | None:
     return None
 
 
+def _resolve_split_amount(
+    raw_row: Sequence[Any],
+    mapping: dict[str, int],
+    profile: ProfileConfig,
+) -> tuple[tuple[Decimal, str] | None, str | None]:
+    raw_debit = _cell_at(raw_row, mapping.get("debit"))
+    raw_credit = _cell_at(raw_row, mapping.get("credit"))
+    debit_parsed = parse_turkish_decimal(raw_debit)
+    credit_parsed = parse_turkish_decimal(raw_credit)
+    if (not _is_blank_or_dash(raw_debit) and debit_parsed is None) or (
+        not _is_blank_or_dash(raw_credit) and credit_parsed is None
+    ):
+        return None, "bad_amount"
+    debit = debit_parsed or Decimal("0.00")
+    credit = credit_parsed or Decimal("0.00")
+    if debit > 0 and credit > 0:
+        return None, "both_debit_credit"
+    if debit > 0 and credit == 0:
+        return (debit, "in" if profile.debit_is_inflow else "out"), None
+    if credit > 0 and debit == 0:
+        return (credit, "out" if profile.debit_is_inflow else "in"), None
+    return None, None
+
+
+def _resolve_amount_and_direction_with_reason(
+    raw_row: Sequence[Any],
+    mapping: dict[str, int],
+    profile: ProfileConfig,
+) -> tuple[tuple[Decimal, str] | None, str | None]:
+    if profile.mode == "split_columns":
+        return _resolve_split_amount(raw_row, mapping, profile)
+
+    raw_amount = _cell_at(raw_row, mapping.get("amount"))
+    if _is_blank_or_dash(raw_amount):
+        return None, None
+    amount = parse_turkish_decimal(raw_amount)
+    if amount is None:
+        return None, "bad_amount"
+    if amount == 0:
+        return None, None
+    ba_direction = _direction_from_ba_flag(_cell_at(raw_row, mapping.get("direction")))
+    if ba_direction is not None:
+        return (abs(amount), ba_direction), None
+    if amount > 0:
+        return (abs(amount), "in" if profile.positive_is_inflow else "out"), None
+    return (abs(amount), "out" if profile.positive_is_inflow else "in"), None
+
+
 def _resolve_amount_and_direction(
     raw_row: Sequence[Any],
     mapping: dict[str, int],
     profile: ProfileConfig,
 ) -> tuple[Decimal, str] | None:
-    if profile.mode == "split_columns":
-        debit = parse_turkish_decimal(
-            _cell_at(raw_row, mapping.get("debit")), Decimal("0.00")
-        ) or Decimal("0.00")
-        credit = parse_turkish_decimal(
-            _cell_at(raw_row, mapping.get("credit")), Decimal("0.00")
-        ) or Decimal("0.00")
-        if debit > 0 and credit == 0:
-            direction = "in" if profile.debit_is_inflow else "out"
-            return debit, direction
-        if credit > 0 and debit == 0:
-            direction = "out" if profile.debit_is_inflow else "in"
-            return credit, direction
-        return None
-
-    amount = parse_turkish_decimal(_cell_at(raw_row, mapping.get("amount")))
-    if amount is None or amount == 0:
-        return None
-    ba_direction = _direction_from_ba_flag(_cell_at(raw_row, mapping.get("direction")))
-    if ba_direction is not None:
-        return abs(amount), ba_direction
-    if amount > 0:
-        return abs(amount), ("in" if profile.positive_is_inflow else "out")
-    return abs(amount), ("out" if profile.positive_is_inflow else "in")
+    resolved, _ = _resolve_amount_and_direction_with_reason(raw_row, mapping, profile)
+    return resolved
 
 
-def parse_statement_file(path: Path, profile: ProfileConfig) -> list[StatementRow]:
-    """Banka ekstresini profile göre normalize `StatementRow` listesine dönüştürür."""
+def _format_drop_warnings(counts: dict[str, int], first_rows: dict[str, int]) -> list[str]:
+    labels = {
+        "bad_date": "tarih ayrıştırılamadı",
+        "bad_amount": "tutar ayrıştırılamadı",
+        "both_debit_credit": "hem Borç hem Alacak dolu",
+    }
+    warnings: list[str] = []
+    for reason_key, label in labels.items():
+        cnt = counts.get(reason_key, 0)
+        if cnt > 0:
+            first_row = first_rows[reason_key]
+            warnings.append(f"{cnt} satır atlandı: {label} (ilk satır: {first_row}).")
+    return warnings
+
+
+def parse_statement_file_with_warnings(
+    path: Path,
+    profile: ProfileConfig,
+) -> tuple[list[StatementRow], list[str]]:
+    """Banka ekstresini ayrıştırır ve atlanan anomalili satır uyarılarını birlikte döndürür."""
     if path.suffix.lower() == ".pdf":
-        return read_pdf_statement(path).rows
+        pdf_res = read_pdf_statement(path)
+        return pdf_res.rows, list(pdf_res.warnings)
     raw_rows = read_tabular_rows(path, encoding=profile.encoding, delimiter=profile.delimiter)
     if profile.skip_rows > 0:
         raw_rows = raw_rows[profile.skip_rows :]
     if not raw_rows:
-        return []
+        return [], []
 
     required_groups: list[tuple[str, ...]] = [profile.columns.get("date", ("tarih",))]
     if profile.mode == "split_columns":
@@ -104,16 +157,18 @@ def parse_statement_file(path: Path, profile: ProfileConfig) -> list[StatementRo
 
     header_info = find_header_row(raw_rows, required_groups, min_matches=2)
     if header_info is None:
-        return []
+        return [], []
     header_idx, headers = header_info
     mapping = map_header_indices(headers, profile.columns)
     if "date" not in mapping:
-        return []
+        return [], []
 
     own_company = extract_own_company_name(raw_rows[:header_idx])
     parsed_rows: list[StatementRow] = []
+    drop_counts: dict[str, int] = {}
+    first_drop_rows: dict[str, int] = {}
     for row_num, raw_row in enumerate(raw_rows[header_idx + 1 :], start=1):
-        parsed = _build_statement_row(
+        parsed, drop_reason = _build_statement_row_with_reason(
             raw_row=raw_row,
             mapping=mapping,
             profile=profile,
@@ -123,23 +178,35 @@ def parse_statement_file(path: Path, profile: ProfileConfig) -> list[StatementRo
         )
         if parsed is not None:
             parsed_rows.append(parsed)
-    return parsed_rows
+        elif drop_reason is not None:
+            drop_counts[drop_reason] = drop_counts.get(drop_reason, 0) + 1
+            first_drop_rows.setdefault(drop_reason, row_num)
+    return parsed_rows, _format_drop_warnings(drop_counts, first_drop_rows)
 
 
-def _build_statement_row(
+def parse_statement_file(path: Path, profile: ProfileConfig) -> list[StatementRow]:
+    """Banka ekstresini profile göre normalize `StatementRow` listesine dönüştürür."""
+    rows, _ = parse_statement_file_with_warnings(path, profile)
+    return rows
+
+
+def _build_statement_row_with_reason(
     raw_row: Sequence[Any],
     mapping: dict[str, int],
     profile: ProfileConfig,
     row_num: int,
     source_name: str,
     own_company: str,
-) -> StatementRow | None:
-    txn_date = parse_date(_cell_at(raw_row, mapping.get("date")), formats=profile.date_formats)
+) -> tuple[StatementRow | None, str | None]:
+    raw_date = _cell_at(raw_row, mapping.get("date"))
+    if _is_blank_or_dash(raw_date):
+        return None, None
+    txn_date = parse_date(raw_date, formats=profile.date_formats)
     if txn_date is None:
-        return None
-    amt_dir = _resolve_amount_and_direction(raw_row, mapping, profile)
+        return None, "bad_date"
+    amt_dir, amt_reason = _resolve_amount_and_direction_with_reason(raw_row, mapping, profile)
     if amt_dir is None:
-        return None
+        return None, amt_reason
     amount, direction = amt_dir
     raw_desc = _cell_at(raw_row, mapping.get("description"))
     description = str(raw_desc).strip() if raw_desc is not None else ""
@@ -148,11 +215,8 @@ def _build_statement_row(
     if explicit_counterparty.isdigit():
         explicit_counterparty = ""
     raw_currency = _cell_at(raw_row, mapping.get("currency"))
-    currency = (
-        str(raw_currency).strip().upper()
-        if raw_currency is not None and str(raw_currency).strip()
-        else profile.default_currency
-    )
+    currency_explicit = raw_currency is not None and bool(str(raw_currency).strip())
+    currency = str(raw_currency).strip().upper() if currency_explicit else profile.default_currency
     balance = parse_turkish_decimal(_cell_at(raw_row, mapping.get("balance")))
     reference = clean_reference(_cell_at(raw_row, mapping.get("reference")))
     _, fx_rate = extract_exchange_rate(description)
@@ -171,22 +235,45 @@ def _build_statement_row(
         if fx_details["exchange_rate"] is not None:
             fx_rate = fx_details["exchange_rate"]
 
-    return StatementRow(
-        row_index=row_num,
-        txn_date=txn_date,
-        description=description,
-        amount=amount if direction == "in" else -amount,
-        direction=direction,  # type: ignore[arg-type]
-        reference=reference,
-        currency=currency,
-        balance=balance,
-        counterparty=counterparty,
-        sanitized_description=sanitized,
-        exchange_rate=fx_rate,
-        source_file=source_name,
-        tl_amount=tl_amount,
-        is_fx_exchange=is_fx_deal,
+    return (
+        StatementRow(
+            row_index=row_num,
+            txn_date=txn_date,
+            description=description,
+            amount=amount if direction == "in" else -amount,
+            direction=direction,  # type: ignore[arg-type]
+            reference=reference,
+            currency=currency,
+            balance=balance,
+            counterparty=counterparty,
+            sanitized_description=sanitized,
+            exchange_rate=fx_rate,
+            source_file=source_name,
+            tl_amount=tl_amount,
+            is_fx_exchange=is_fx_deal,
+            currency_explicit=currency_explicit,
+        ),
+        None,
     )
+
+
+def _build_statement_row(
+    raw_row: Sequence[Any],
+    mapping: dict[str, int],
+    profile: ProfileConfig,
+    row_num: int,
+    source_name: str,
+    own_company: str,
+) -> StatementRow | None:
+    row, _ = _build_statement_row_with_reason(
+        raw_row=raw_row,
+        mapping=mapping,
+        profile=profile,
+        row_num=row_num,
+        source_name=source_name,
+        own_company=own_company,
+    )
+    return row
 
 
 def apply_bank_currency_fallback(
@@ -197,7 +284,7 @@ def apply_bank_currency_fallback(
     updated: list[StatementRow] = []
     changed = 0
     for row in rows:
-        if (row.currency or "TRY").upper() == "TRY":
+        if not row.currency_explicit and (row.currency or "TRY").upper() == "TRY":
             updated.append(replace(row, currency=bank_currency))
             changed += 1
         else:

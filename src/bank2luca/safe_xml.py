@@ -24,6 +24,10 @@ _ZIP_MEMBER_ERRORS = (
 )
 
 
+class _ZipLimitError(ValueError):
+    """ZIP üye sayısı veya açılmış boyut sınırı aşıldığında fırlatılır."""
+
+
 def parse_safe_xml(data: bytes) -> ET.Element:
     """DTD ve ENTITY bildirimlerini reddederek XML baytlarını güvenli ayrıştırır."""
     probe = data.replace(b"\x00", b"")
@@ -40,7 +44,7 @@ def read_zip_member_capped(
 ) -> bytes:
     """ZIP üyesini sıkıştırılmamış boyut sınırını aşmadan akışlı olarak okur."""
     if info.file_size > max_bytes:
-        raise ValueError(
+        raise _ZipLimitError(
             f"ZIP üyesi boyut sınırını aşıyor: {info.filename!r} "
             f"({info.file_size} > {max_bytes} bayt)"
         )
@@ -53,7 +57,7 @@ def read_zip_member_capped(
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(
+                raise _ZipLimitError(
                     f"ZIP üyesi açılmış boyut sınırını aşıyor: {info.filename!r} (> {max_bytes})"
                 )
             chunks.append(chunk)
@@ -71,9 +75,9 @@ def _consume_zip_budget(
     budget[0] += added_members
     budget[1] += added_bytes
     if budget[0] > max_members:
-        raise ValueError(f"ZIP üye sayısı sınırını aşıyor (> {max_members})")
+        raise _ZipLimitError(f"ZIP üye sayısı sınırını aşıyor (> {max_members})")
     if budget[1] > max_total_bytes:
-        raise ValueError(f"ZIP toplam açılmış boyut sınırını aşıyor (> {max_total_bytes} bayt)")
+        raise _ZipLimitError(f"ZIP toplam açılmış boyut sınırını aşıyor (> {max_total_bytes} bayt)")
 
 
 def _read_xml_member_data(
@@ -143,7 +147,7 @@ def iter_zip_xml_members(
                         max_total_bytes=max_total_bytes,
                         _budget=budget,
                     )
-            except _ZIP_MEMBER_ERRORS as exc:
-                if "sınırını aşıyor" in str(exc):
-                    raise
+            except _ZipLimitError:
+                raise
+            except _ZIP_MEMBER_ERRORS:
                 continue

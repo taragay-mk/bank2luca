@@ -35,7 +35,7 @@ from bank2luca.tabular import (
     map_header_indices,
     parse_date,
     parse_turkish_decimal,
-    read_xlsx_rows,
+    read_xlsx_all_sheets,
 )
 
 SUMMARY_ROW_MARKERS = (
@@ -46,6 +46,10 @@ SUMMARY_ROW_MARKERS = (
     "donem toplami",
     "nakli yekun",
     "toplam:",
+)
+_SUMMARY_ANCHOR_RE = re.compile(
+    r"^(?:devir\b|devreden\b|genel\s+toplam\b|sayfa\s+toplam\b|"
+    r"donem\s+toplami\b|nakli\s+yekun\b|toplam\s*:)"
 )
 
 MUAVIN_ALIASES: MappingProxyType[str, tuple[str, ...]] = MappingProxyType(
@@ -455,12 +459,10 @@ def _build_muavin_entries(
 
 
 def parse_prior_luca_output_xlsx(path: Path) -> list[BookedEntry]:
-    """Önceki `*_luca*.xlsx` çıktısından `102.*` fiş satırlarını `BookedEntry` olarak okur."""
+    """Önceki `*_luca*.xlsx` çıktısından (tüm sayfalardan) `102.*` fiş satırlarını okur."""
     try:
-        rows = read_xlsx_rows(path)
+        sheets = read_xlsx_all_sheets(path)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile):
-        return []
-    if len(rows) < 2:
         return []
     aliases = {
         "entry_no": ("fis no",),
@@ -469,32 +471,35 @@ def parse_prior_luca_output_xlsx(path: Path) -> list[BookedEntry]:
         "debit": ("borc tutari", "borc"),
         "credit": ("alacak tutari", "alacak"),
     }
-    header_info = find_header_row(
-        rows,
-        [aliases["account_code"], aliases["debit"], aliases["credit"]],
-        min_matches=3,
-        max_scan=5,
-    )
-    if header_info is None:
-        return []
-    header_idx, headers = header_info
-    mapping = map_header_indices(headers, aliases)
     entries: list[BookedEntry] = []
-    for row in rows[header_idx + 1 :]:
-        raw_code = _cell_at(row, mapping.get("account_code"))
-        code = str(raw_code).strip() if raw_code is not None else ""
-        if not code.startswith("102"):
+    for _, rows in sheets:
+        if len(rows) < 2:
             continue
-        entries.extend(
-            _build_muavin_entries(
-                row,
-                mapping,
-                account_code=code,
-                active_date=None,
-                active_entry_no="",
-                source_file=path.name,
-            )
+        header_info = find_header_row(
+            rows,
+            [aliases["account_code"], aliases["debit"], aliases["credit"]],
+            min_matches=3,
+            max_scan=5,
         )
+        if header_info is None:
+            continue
+        header_idx, headers = header_info
+        mapping = map_header_indices(headers, aliases)
+        for row in rows[header_idx + 1 :]:
+            raw_code = _cell_at(row, mapping.get("account_code"))
+            code = str(raw_code).strip() if raw_code is not None else ""
+            if not code.startswith("102"):
+                continue
+            entries.extend(
+                _build_muavin_entries(
+                    row,
+                    mapping,
+                    account_code=code,
+                    active_date=None,
+                    active_entry_no="",
+                    source_file=path.name,
+                )
+            )
     return entries
 
 
@@ -510,14 +515,21 @@ def load_prior_luca_outputs(output_dir: Path) -> list[BookedEntry]:
     return entries
 
 
-def _is_muavin_summary_row(row: Sequence[Any]) -> bool:
-    folded = fold_turkish(" ".join(str(c) for c in row if c is not None))
-    return any(marker in folded for marker in SUMMARY_ROW_MARKERS)
+def _is_muavin_summary_row(
+    row: Sequence[Any],
+    *,
+    description_idx: int | None = None,
+) -> bool:
+    for idx, cell in enumerate(row):
+        if cell is None or idx == description_idx:
+            continue
+        folded = fold_turkish(str(cell))
+        if folded and _SUMMARY_ANCHOR_RE.match(folded):
+            return True
+    return False
 
 
-def parse_luca_muavin_xlsx(path: Path) -> list[BookedEntry]:
-    """Luca 102 Muavin XLSX dosyasından `102.*` hareketlerini `BookedEntry` olarak okur."""
-    rows = read_xlsx_rows(path)
+def _parse_muavin_sheet_rows(rows: list[list[Any]], source_file: str) -> list[BookedEntry]:
     header_info = find_header_row(
         rows,
         [MUAVIN_ALIASES["entry_date"], MUAVIN_ALIASES["debit"], MUAVIN_ALIASES["credit"]],
@@ -531,6 +543,7 @@ def parse_luca_muavin_xlsx(path: Path) -> list[BookedEntry]:
     if "debit" not in mapping and "credit" not in mapping:
         return []
 
+    desc_idx = mapping.get("description")
     default_account_code = _extract_header_102_code(rows[:header_idx])
     active_account_code = default_account_code
     active_entry_no = ""
@@ -542,7 +555,7 @@ def parse_luca_muavin_xlsx(path: Path) -> list[BookedEntry]:
         if banner is not None:
             active_entry_no, active_date, _ = banner
             continue
-        if _is_muavin_summary_row(row):
+        if _is_muavin_summary_row(row, description_idx=desc_idx):
             continue
         row_account, active_account_code = _resolve_muavin_row_account(
             _cell_at(row, mapping.get("account_code")),
@@ -559,7 +572,15 @@ def parse_luca_muavin_xlsx(path: Path) -> list[BookedEntry]:
                 account_code=row_account,
                 active_date=active_date,
                 active_entry_no=active_entry_no,
-                source_file=path.name,
+                source_file=source_file,
             )
         )
+    return entries
+
+
+def parse_luca_muavin_xlsx(path: Path) -> list[BookedEntry]:
+    """Luca 102 Muavin XLSX dosyasındaki tüm sayfalardan `102.*` hareketlerini okur."""
+    entries: list[BookedEntry] = []
+    for _, rows in read_xlsx_all_sheets(path):
+        entries.extend(_parse_muavin_sheet_rows(rows, path.name))
     return entries

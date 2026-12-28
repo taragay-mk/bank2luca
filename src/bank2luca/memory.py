@@ -10,6 +10,7 @@ from typing import Any
 
 from bank2luca.models import IngestedFileRecord, MatchDecision
 from bank2luca.sanitizer import normalize_matching_key
+from bank2luca.workspace import atomic_write_text
 
 MEMORY_SCHEMA_VERSION = 1
 
@@ -56,9 +57,7 @@ class MemoryStore:
             raise ValueError("Hafıza kayıt yolu tanımlı değil.")
         out_path.parent.mkdir(parents=True, exist_ok=True)
         payload = self.to_dict()
-        tmp_path = out_path.with_suffix(f"{out_path.suffix}.tmp")
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_path.replace(out_path)
+        atomic_write_text(out_path, json.dumps(payload, ensure_ascii=False, indent=2))
         self.path = out_path
         return out_path
 
@@ -246,13 +245,10 @@ class MemoryStore:
 
     def export_to(self, output_path: Path) -> Path:
         """Hafızayı dışa aktarılabilir bir JSON dosyasına atomik olarak yazar."""
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = output_path.with_suffix(f"{output_path.suffix}.tmp")
-        tmp_path.write_text(
+        atomic_write_text(
+            output_path,
             json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
         )
-        tmp_path.replace(output_path)
         return output_path
 
     @staticmethod
@@ -269,6 +265,18 @@ class MemoryStore:
             if cnt_int > 0:
                 key_str = str(key)
                 target[key_str] = target.get(key_str, 0) + cnt_int
+
+    def _merge_bank_map(self, incoming_bank_map: Any) -> int:
+        if not isinstance(incoming_bank_map, dict):
+            return 0
+        merged = 0
+        for key, code in incoming_bank_map.items():
+            clean_key = str(key).strip()
+            clean_code = str(code).strip()
+            if clean_key and clean_code and clean_key not in self.bank_map:
+                self.bank_map.setdefault(clean_key, clean_code)
+                merged += 1
+        return merged
 
     def import_from(self, input_path: Path) -> dict[str, int]:
         """Dışarıdan bir hafıza JSON dosyasını mevcut hafızayla birleştirir."""
@@ -299,4 +307,9 @@ class MemoryStore:
                 if sha not in self.ingested_files and isinstance(rec, dict):
                     self.ingested_files[sha] = rec
                     merged_files += 1
-        return {"mappings": merged_mappings, "ingested_files": merged_files}
+        merged_bank_map = self._merge_bank_map(incoming.get("bank_map", {}))
+        return {
+            "mappings": merged_mappings,
+            "ingested_files": merged_files,
+            "bank_map": merged_bank_map,
+        }

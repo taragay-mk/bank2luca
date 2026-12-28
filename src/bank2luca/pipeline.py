@@ -15,7 +15,7 @@ from bank2luca.llm_client import OllamaClient
 from bank2luca.llm_guards import validate_post_llm_decision, violates_cari_name_match
 from bank2luca.luca_writer import (
     MAX_ROWS_PER_SHEET,
-    build_voucher_lines,
+    build_voucher_lines_with_stats,
     chunk_voucher_lines,
     is_fx_exchange_row,
     validate_voucher_balance,
@@ -54,6 +54,7 @@ from bank2luca.statement_parser import (
     _resolve_amount_and_direction,
     apply_bank_currency_fallback,
     parse_statement_file,
+    parse_statement_file_with_warnings,
 )
 from bank2luca.tcmb import TcmbRateClient, TcmbRateResult
 from bank2luca.virman_index import (
@@ -628,7 +629,8 @@ def _load_statement_rows_with_currency(
         rows = pdf_res.rows
         warnings.extend(pdf_res.warnings)
     else:
-        rows = parse_statement_file(statement_path, profile)
+        rows, parse_warnings = parse_statement_file_with_warnings(statement_path, profile)
+        warnings.extend(parse_warnings)
     if len(chart) > 0 and bank_code in chart:
         bank_curr, bank_curr_explicit = chart.account_currency(bank_code)
         if bank_curr_explicit and bank_curr != "TRY":
@@ -878,11 +880,13 @@ def run_statement_pipeline(
     fallback_rate = (fallback_count / active_count) if active_count else 0.0
     quality_alarm = fallback_count >= QUALITY_ALARM_MIN_COUNT and fallback_rate > QUALITY_ALARM_RATE
 
-    voucher_lines = build_voucher_lines(
+    voucher_lines, skipped_zero = build_voucher_lines_with_stats(
         voucher_items,
         bank_account_code=clean_bank_code,
         own_company_name=own_company_name,
     )
+    if skipped_zero > 0:
+        warnings.append(f"Fişe yazılmayan sıfır tutarlı satır sayısı: {skipped_zero}.")
     voucher_balance_ok = _check_balance_ok(voucher_lines)
     total_in_tl = sum(
         (line.debit for line in voucher_lines if line.account_code == clean_bank_code),

@@ -140,6 +140,8 @@ def _build_akpos_lines(
     comm_detail: str,
     document_type: str,
 ) -> list[VoucherLine]:
+    if (row.currency or "TRY").upper() != "TRY":
+        raise ValueError("AKPOS komisyon ayrıştırması yalnızca TRY satırlarında desteklenir.")
     if row.commission_amount is None:
         raise ValueError("AKPOS komisyon tutarı (commission_amount) eksik.")
     ks_amount = quantize_money(row.commission_amount)
@@ -182,23 +184,25 @@ def _build_akpos_lines(
     ]
 
 
-def build_voucher_lines(
+def build_voucher_lines_with_stats(
     items: Sequence[tuple[StatementRow, MatchDecision]],
     bank_account_code: str,
     voucher_prefix: str = "BNK",
     voucher_description: str = "Banka Ekstre Aktarımı",
     document_type: str = DEFAULT_DOCUMENT_TYPE,
     own_company_name: str = "",
-) -> list[VoucherLine]:
-    """Banka hareketleri ve kararlarından dengeli MF çift satırlarını üretir."""
+) -> tuple[list[VoucherLine], int]:
+    """Dengeli MF satırları ile sıfır tutarlı olduğu için atlanan satır sayısını döndürür."""
     clean_bank_code = bank_account_code.strip()
     if not clean_bank_code:
         raise ValueError("bank_account_code boş olamaz.")
 
     lines: list[VoucherLine] = []
+    skipped_zero = 0
     for idx, (row, decision) in enumerate(items, start=1):
         raw_amount = quantize_money(row.abs_amount)
         if raw_amount == Decimal("0.00"):
+            skipped_zero += 1
             continue
         tl_amount, fx_rate, fx_amount, is_fx_swap = _resolve_tl_and_fx_amounts(row, raw_amount)
         counter_code = decision.account_code.strip() or UNMATCHED_FALLBACK_CODE
@@ -285,6 +289,26 @@ def build_voucher_lines(
                 **common,
             )
         )
+    return lines, skipped_zero
+
+
+def build_voucher_lines(
+    items: Sequence[tuple[StatementRow, MatchDecision]],
+    bank_account_code: str,
+    voucher_prefix: str = "BNK",
+    voucher_description: str = "Banka Ekstre Aktarımı",
+    document_type: str = DEFAULT_DOCUMENT_TYPE,
+    own_company_name: str = "",
+) -> list[VoucherLine]:
+    """Banka hareketleri ve kararlarından dengeli MF çift satırlarını üretir."""
+    lines, _ = build_voucher_lines_with_stats(
+        items,
+        bank_account_code=bank_account_code,
+        voucher_prefix=voucher_prefix,
+        voucher_description=voucher_description,
+        document_type=document_type,
+        own_company_name=own_company_name,
+    )
     return lines
 
 
