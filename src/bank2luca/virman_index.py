@@ -18,6 +18,23 @@ from bank2luca.models import (
     resolve_row_tl_amount,
 )
 
+FX_LEDGER_REL_TOLERANCE = Decimal("0.03")
+
+
+def _matches_entry_amount(
+    entry: CrossStatementEntry,
+    row_curr: str,
+    row_amt: Decimal,
+    row_tl: Decimal | None,
+) -> bool:
+    if entry.currency == row_curr:
+        return abs(entry.amount - row_amt) <= FX_TL_TOLERANCE
+    if entry.currency != "TRY" or row_tl is None or row_tl <= Decimal("0.00"):
+        return False
+    # e-Defter / Luca Yevmiye kayıtlarında döviz tutarı olmadığından %3 kur sapmasına izin verilir.
+    tol = (row_tl * FX_LEDGER_REL_TOLERANCE) if entry.booked else FX_TL_TOLERANCE
+    return abs(entry.amount - row_tl) <= max(FX_TL_TOLERANCE, tol)
+
 
 @dataclass(frozen=True)
 class CrossStatementEntry:
@@ -111,13 +128,9 @@ class CrossStatementIndex:
                 continue
             if abs((row.txn_date - entry.txn_date).days) > VIRMAN_DAY_TOLERANCE:
                 continue
-            target_amt = row_amt if entry.currency == row_curr else row_tl
-            if target_amt is None:
+            if not _matches_entry_amount(entry, row_curr, row_amt, row_tl):
                 continue
-            if entry.currency != row_curr and entry.currency != "TRY":
-                continue
-            if abs(entry.amount - target_amt) <= FX_TL_TOLERANCE:
-                matches.append(entry)
+            matches.append(entry)
         return _select_best_counter_leg(matches, row)
 
 
