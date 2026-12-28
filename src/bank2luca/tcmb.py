@@ -13,6 +13,9 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from bank2luca import __version__
+from bank2luca.safe_xml import parse_safe_xml
+
 DEFAULT_TCMB_TIMEOUT = 5.0
 DEFAULT_MAX_REWIND_DAYS = 10
 DEFAULT_FAILURE_THRESHOLD = 2
@@ -40,7 +43,7 @@ def build_tcmb_url(target_date: date) -> str:
 
 def parse_tcmb_xml(xml_bytes: bytes) -> dict[str, Decimal]:
     """TCMB günlük XML içeriğindeki tüm `ForexBuying / Unit` kurlarını 8 ondalıkla ayrıştırır."""
-    root = ET.fromstring(xml_bytes)
+    root = parse_safe_xml(xml_bytes)
     rates: dict[str, Decimal] = {}
     for currency_el in root.findall("Currency"):
         code = (currency_el.attrib.get("CurrencyCode") or "").strip().upper()
@@ -62,8 +65,10 @@ def parse_tcmb_xml(xml_bytes: bytes) -> dict[str, Decimal]:
 
 
 def default_tcmb_fetch(url: str, timeout: float = DEFAULT_TCMB_TIMEOUT) -> bytes:
-    """`urllib.request` ile TCMB XML gövdesini indirir."""
-    req = urllib.request.Request(url, headers={"User-Agent": "bank2luca/0.1"})
+    """`urllib.request` ile yalnızca `https://` üzerinden TCMB XML gövdesini indirir."""
+    if not url.startswith("https://"):
+        raise ValueError(f"TCMB URL'si https:// ile başlamalıdır: {url!r}")
+    req = urllib.request.Request(url, headers={"User-Agent": f"bank2luca/{__version__}"})
     with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310
         return response.read()
 

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from bank2luca.journal_learner import is_yevmiye_xml_member, parse_luca_voucher_banner
 from bank2luca.pdf_reader import SCANNED_PDF_WARNING, is_text_based_pdf
+from bank2luca.safe_xml import read_zip_member_capped
 from bank2luca.tabular import detect_csv_delimiter, normalize_header, read_tabular_rows
 
 IGNORED_DIRS = frozenset(
@@ -139,20 +140,24 @@ def _find_xls_files(root: Path, *, max_depth: int) -> list[Path]:
 
 
 def _run_libreoffice_convert(soffice: str, xls_path: Path) -> Path | None:
-    subprocess.run(
-        [
-            soffice,
-            "--headless",
-            "--convert-to",
-            "xlsx",
-            "--outdir",
-            str(xls_path.parent),
-            str(xls_path),
-        ],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        subprocess.run(
+            [
+                soffice,
+                "--headless",
+                "--convert-to",
+                "xlsx",
+                "--outdir",
+                str(xls_path.parent),
+                str(xls_path),
+            ],
+            check=False,
+            timeout=60,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     out_xlsx = xls_path.with_suffix(".xlsx")
     if not out_xlsx.is_file():
         return None
@@ -253,10 +258,10 @@ def _xml_zip_member_matches(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
 
 def _nested_zip_matches(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
     try:
-        data = zf.read(info)
+        data = read_zip_member_capped(zf, info)
         with zipfile.ZipFile(io.BytesIO(data)) as nested:
             return _zip_contains_yevmiye(nested, depth=1)
-    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, NotImplementedError):
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError, zlib.error, NotImplementedError):
         return False
 
 

@@ -16,6 +16,7 @@ from typing import Any
 
 from bank2luca.memory import MemoryStore
 from bank2luca.models import JournalEntry
+from bank2luca.safe_xml import parse_safe_xml, read_zip_member_capped
 from bank2luca.tabular import (
     find_header_row,
     map_header_indices,
@@ -70,12 +71,7 @@ def filter_leaf_account_codes(codes: list[str]) -> set[str]:
     parents: set[str] = set()
     for code in unique:
         if any(
-            other != code
-            and (
-                other.startswith(f"{code}.")
-                or other.startswith(f"{code}-")
-                or other.startswith(f"{code}/")
-            )
+            other != code and other.startswith((f"{code}.", f"{code}-", f"{code}/"))
             for other in unique
         ):
             parents.add(code)
@@ -119,7 +115,7 @@ def is_yevmiye_xml_member(name: str, head_bytes: bytes = b"") -> bool:
 
 def read_edefter_xml_bytes(data: bytes) -> list[JournalEntry]:
     """Ham XML baytlarından GİB e-Defter Yevmiye kayıtlarını bellek içinde ayrıştırır."""
-    root = ET.fromstring(data)
+    root = parse_safe_xml(data)
     entries: list[JournalEntry] = []
 
     for header in root.iter():
@@ -179,8 +175,8 @@ def _read_yevmiye_from_zipfile(zf: zipfile.ZipFile, *, depth: int = 0) -> list[J
 
 def _read_xml_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> list[JournalEntry]:
     try:
-        data = zf.read(info)
-    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, NotImplementedError):
+        data = read_zip_member_capped(zf, info)
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError, zlib.error, NotImplementedError):
         return []
     if not is_yevmiye_xml_member(info.filename, data[:8192]):
         return []
@@ -192,10 +188,10 @@ def _read_xml_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> list[Journal
 
 def _read_nested_zip_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> list[JournalEntry]:
     try:
-        nested_bytes = zf.read(info)
+        nested_bytes = read_zip_member_capped(zf, info)
         with zipfile.ZipFile(io.BytesIO(nested_bytes)) as nested_zf:
             return _read_yevmiye_from_zipfile(nested_zf, depth=1)
-    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, NotImplementedError):
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError, zlib.error, NotImplementedError):
         return []
 
 
@@ -218,8 +214,9 @@ def _parse_xml_detail(detail: ET.Element, fallback_comment: str) -> dict[str, An
     comment = find_child_text(detail, "detailComment") or fallback_comment
     posting_date = parse_date(find_child_text(detail, "postingDate"))
     amount = parse_turkish_decimal(find_child_text(detail, "amount"), Decimal("0.00"))
+    if amount is None:
+        amount = Decimal("0.00")
     dc_code = find_child_text(detail, "debitCreditCode").upper()
-    assert amount is not None
     debit = amount if dc_code in ("D", "B", "DEBIT", "BORC", "BORÇ") else Decimal("0.00")
     credit = amount if dc_code in ("C", "A", "CREDIT", "ALACAK") else Decimal("0.00")
     return {

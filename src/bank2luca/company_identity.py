@@ -14,6 +14,7 @@ from bank2luca.auto_discover import DiscoveredFiles
 from bank2luca.journal_learner import is_yevmiye_xml_member, local_tag
 from bank2luca.normalization import extract_core_company_tokens
 from bank2luca.pdf_reader import OWN_COMPANY_RE, read_pdf_first_page_text
+from bank2luca.safe_xml import parse_safe_xml, read_zip_member_capped
 from bank2luca.sanitizer import extract_own_company_name
 from bank2luca.tabular import fold_turkish, read_tabular_rows
 
@@ -40,7 +41,7 @@ def is_clearly_different_company(candidate: str, identity: CompanyIdentity) -> b
 
 def _extract_entity_from_xml_bytes(data: bytes) -> str:
     try:
-        root = ET.fromstring(data)
+        root = parse_safe_xml(data)
     except ET.ParseError:
         return ""
     for el in root.iter():
@@ -83,14 +84,20 @@ def _identity_from_edefter_zip(zip_path: Path) -> CompanyIdentity | None:
                     continue
                 low = info.filename.lower()
                 if low.endswith(".xml"):
-                    ident = _identity_from_zip_member(info.filename, zf.read(info))
+                    ident = _identity_from_zip_member(
+                        info.filename,
+                        read_zip_member_capped(zf, info),
+                    )
                     if ident is not None:
                         return ident
                 elif low.endswith(".zip"):
-                    with zipfile.ZipFile(io.BytesIO(zf.read(info))) as nzf:
+                    with zipfile.ZipFile(io.BytesIO(read_zip_member_capped(zf, info))) as nzf:
                         for ninfo in nzf.infolist():
                             if not ninfo.is_dir() and ninfo.filename.lower().endswith(".xml"):
-                                ident = _identity_from_zip_member(ninfo.filename, nzf.read(ninfo))
+                                ident = _identity_from_zip_member(
+                                    ninfo.filename,
+                                    read_zip_member_capped(nzf, ninfo),
+                                )
                                 if ident is not None:
                                     return ident
     except ZIP_READ_ERRORS:
