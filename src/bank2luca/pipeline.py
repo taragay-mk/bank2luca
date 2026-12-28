@@ -62,6 +62,7 @@ from bank2luca.virman_index import (
     CrossStatementIndex,
     IntraCompanyTransferRegistry,
     build_cross_statement_index,
+    resolve_group_sum_matches,
 )
 from bank2luca.workspace import WorkspacePaths
 
@@ -575,6 +576,50 @@ def _resolve_opposite_102(
     return None
 
 
+def _try_llm_for_unmatched(
+    row: StatementRow,
+    current_dec: MatchDecision,
+    chart: ChartOfAccounts,
+    llm_client: OllamaClient,
+    *,
+    tcmb_info: TcmbRateResult | None = None,
+    own_company_name: str = "",
+    bank_account_code: str = "",
+) -> MatchDecision:
+    if len(chart) == 0:
+        return current_dec
+    preferred_curr = row.currency if (row.currency or "TRY").upper() != "TRY" else None
+    candidates = chart.search(
+        f"{row.counterparty} {row.sanitized_description}",
+        limit=12,
+        preferred_currency=preferred_curr,
+    )
+    if not candidates:
+        candidates = chart.leaf_accounts()[:12]
+    llm_dec = llm_client.suggest_account(row, candidates)
+    if llm_dec is None:
+        return current_dec
+    validated = validate_post_llm_decision(
+        row,
+        llm_dec,
+        chart,
+        own_company_name=own_company_name,
+        bank_account_code=bank_account_code,
+    )
+    if validated is None:
+        return current_dec
+    enriched = MatchDecision(
+        account_code=validated.account_code,
+        account_name=validated.account_name or chart.name_of(validated.account_code),
+        source=validated.source,
+        confidence=validated.confidence,
+        reason=validated.reason,
+        review_required=validated.review_required,
+        rule_id=validated.rule_id,
+    )
+    return _apply_fx_decision_rules(row, enriched, chart, tcmb_info=tcmb_info)
+
+
 def _classify_statement_rows(
     rows: list[StatementRow],
     rules_engine: RulesEngine,
@@ -592,7 +637,8 @@ def _classify_statement_rows(
 ) -> list[tuple[StatementRow, MatchDecision]]:
     decisions: list[tuple[StatementRow, MatchDecision]] = []
     total_rows = len(rows)
-    for idx, row in enumerate(rows, start=1):
+    # 1) Deterministik geçiş (LLM olmadan)
+    for row in rows:
         akpos_hit = _match_akpos_rule(row, profile_name, memory, chart)
         if akpos_hit is not None:
             decisions.append(akpos_hit)
@@ -612,13 +658,39 @@ def _classify_statement_rows(
                 rules_engine,
                 memory,
                 chart,
-                llm_client,
+                None,
                 tcmb_info=tcmb_map.get(row.row_index),
                 bank_account_code=bank_account_code,
                 own_company_name=own_company_name,
                 opposite_102_code=opposite_102,
             )
             decisions.append((row, dec))
+    # 2) FAST limiti parçalı transferler: grup toplamını 0 LLM ile çöz
+    decisions = resolve_group_sum_matches(
+        decisions,
+        bank_account_code,
+        chart=chart,
+        own_company_name=own_company_name,
+        cross_statement_index=cross_statement_index,
+        booked_ledger=booked_ledger,
+    )
+    # 3) Kalan eşleşmemiş satırlar için opsiyonel LLM geçişi
+    for idx, (row, dec) in enumerate(decisions, start=1):
+        if llm_client is not None and (
+            dec.source == "unmatched" or dec.account_code == UNMATCHED_FALLBACK_CODE
+        ):
+            decisions[idx - 1] = (
+                row,
+                _try_llm_for_unmatched(
+                    row,
+                    dec,
+                    chart,
+                    llm_client,
+                    tcmb_info=tcmb_map.get(row.row_index),
+                    own_company_name=own_company_name,
+                    bank_account_code=bank_account_code,
+                ),
+            )
         if progress_callback is not None:
             progress_callback(idx, total_rows)
     return decisions

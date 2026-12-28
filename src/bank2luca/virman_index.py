@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -10,13 +11,17 @@ from pathlib import Path
 from typing import Literal
 
 from bank2luca.booked_ledger import BookedEntry, BookedLedgerIndex, load_prior_luca_outputs
+from bank2luca.chart import ChartOfAccounts
 from bank2luca.luca_writer import quantize_money
 from bank2luca.models import (
     FX_TL_TOLERANCE,
+    UNMATCHED_FALLBACK_CODE,
     VIRMAN_DAY_TOLERANCE,
+    MatchDecision,
     StatementRow,
     resolve_row_tl_amount,
 )
+from bank2luca.sanitizer import normalize_matching_key
 
 FX_LEDGER_REL_TOLERANCE = Decimal("0.03")
 
@@ -133,6 +138,36 @@ class CrossStatementIndex:
             matches.append(entry)
         return _select_best_counter_leg(matches, row)
 
+    def find_group_counter_leg(
+        self,
+        bank_code: str,
+        *,
+        txn_date: date,
+        direction: Literal["in", "out"],
+        currency: str,
+        total_amount: Decimal,
+        total_tl: Decimal | None = None,
+        day_tolerance: int = VIRMAN_DAY_TOLERANCE,
+    ) -> CrossStatementEntry | None:
+        """Grup toplamıyla eşleşen tekil zıt yönlü `102.*` karşı bacağını döndürür."""
+        clean_bank = bank_code.strip()
+        opposite_dir = "out" if direction == "in" else "in"
+        row_curr = (currency or "TRY").upper()
+        total_q = quantize_money(abs(total_amount))
+        total_tl_q = quantize_money(abs(total_tl)) if total_tl is not None else None
+        matches: list[CrossStatementEntry] = []
+        for entry in self._entries:
+            if entry.bank_code == clean_bank or entry.direction != opposite_dir:
+                continue
+            if abs((txn_date - entry.txn_date).days) > day_tolerance:
+                continue
+            if not _matches_entry_amount(entry, row_curr, total_q, total_tl_q):
+                continue
+            matches.append(entry)
+            if len(matches) > 1:
+                return None
+        return matches[0] if len(matches) == 1 else None
+
 
 def _select_best_counter_leg(
     matches: list[CrossStatementEntry],
@@ -222,3 +257,117 @@ class IntraCompanyTransferRegistry:
                 return rec_file, rec_bank
         self._records.append((txn_date, pair[0], pair[1], amount_q, source_file, bank_code))
         return None
+
+
+def _format_money_tr(amount: Decimal) -> str:
+    formatted = f"{quantize_money(abs(amount)):,.2f}"
+    return formatted.replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def _sum_group_tl(group_rows: Sequence[StatementRow]) -> Decimal | None:
+    total = Decimal("0.00")
+    for row in group_rows:
+        tl_val = resolve_row_tl_amount(row)
+        if tl_val is None or tl_val <= Decimal("0.00"):
+            return None
+        total += tl_val
+    return quantize_money(total)
+
+
+def _lookup_unique_group_account(
+    *,
+    bank_account_code: str,
+    txn_date: date,
+    direction: Literal["in", "out"],
+    currency: str,
+    total_amount: Decimal,
+    total_tl: Decimal | None,
+    cross_statement_index: CrossStatementIndex | None,
+    booked_ledger: BookedLedgerIndex | None,
+) -> str | None:
+    cross_code: str | None = None
+    if cross_statement_index is not None:
+        leg = cross_statement_index.find_group_counter_leg(
+            bank_account_code,
+            txn_date=txn_date,
+            direction=direction,
+            currency=currency,
+            total_amount=total_amount,
+            total_tl=total_tl,
+        )
+        cross_code = leg.bank_code if leg is not None else None
+    ledger_code: str | None = None
+    if booked_ledger is not None and total_tl is not None:
+        ledger_code = booked_ledger.find_group_total_counter_account(
+            bank_account_code,
+            txn_date=txn_date,
+            direction=direction,
+            total_tl=total_tl,
+        )
+    if cross_code and ledger_code and cross_code != ledger_code:
+        return None
+    return cross_code or ledger_code
+
+
+def resolve_group_sum_matches(
+    decisions: list[tuple[StatementRow, MatchDecision]],
+    bank_account_code: str,
+    *,
+    chart: ChartOfAccounts | None = None,
+    own_company_name: str = "",
+    cross_statement_index: CrossStatementIndex | None = None,
+    booked_ledger: BookedLedgerIndex | None = None,
+) -> list[tuple[StatementRow, MatchDecision]]:
+    """Aynı gün/yön/döviz/kök eşleşmemiş satırları grup toplamıyla 0 LLM olarak bağlar."""
+    if cross_statement_index is None and booked_ledger is None:
+        return decisions
+    groups: dict[tuple[date, Literal["in", "out"], str, str], list[int]] = defaultdict(list)
+    for idx, (row, dec) in enumerate(decisions):
+        if dec.source != "unmatched" and dec.account_code != UNMATCHED_FALLBACK_CODE:
+            continue
+        raw_key = row.counterparty or row.sanitized_description or row.description
+        norm_key = normalize_matching_key(raw_key, own_company_name=own_company_name)
+        if not norm_key:
+            continue
+        curr = (row.currency or "TRY").upper()
+        groups[(row.txn_date, row.direction, curr, norm_key)].append(idx)
+
+    updated = list(decisions)
+    for (txn_date, direction, curr, _norm_key), indices in groups.items():
+        if len(indices) < 2:
+            continue
+        group_rows = [updated[i][0] for i in indices]
+        total_amount = quantize_money(sum((r.abs_amount for r in group_rows), Decimal("0.00")))
+        total_tl = _sum_group_tl(group_rows)
+        counter_code = _lookup_unique_group_account(
+            bank_account_code=bank_account_code,
+            txn_date=txn_date,
+            direction=direction,
+            currency=curr,
+            total_amount=total_amount,
+            total_tl=total_tl,
+            cross_statement_index=cross_statement_index,
+            booked_ledger=booked_ledger,
+        )
+        if not counter_code:
+            continue
+        account_name = chart.name_of(counter_code) if chart is not None else ""
+        note = (
+            f"Aynı gün grup toplamı eşleşmesi "
+            f"({len(indices)} parça = {_format_money_tr(total_amount)})"
+        )
+        for i in indices:
+            row, _old_dec = updated[i]
+            updated[i] = (
+                row,
+                MatchDecision(
+                    account_code=counter_code,
+                    account_name=account_name,
+                    source="rule",
+                    confidence=0.82,
+                    reason=note,
+                    review_required=True,
+                    rule_id="group_sum_match",
+                ),
+            )
+    return updated

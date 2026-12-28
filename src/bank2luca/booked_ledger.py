@@ -75,6 +75,7 @@ class BookedLedgerIndex:
 
     def __init__(self) -> None:
         self._buckets: dict[tuple[str, date, str], list[BookedEntry]] = defaultdict(list)
+        self._counter_entries: list[BookedEntry] = []
         self._total = 0
 
     def __len__(self) -> int:
@@ -98,17 +99,60 @@ class BookedLedgerIndex:
         self._total += 1
         return True
 
+    def add_counter_entry(self, entry: BookedEntry) -> bool:
+        """Grup toplamı eşleştirmesi için `102.*` dışı tekil defter bacağını ekler."""
+        code = entry.account_code.strip()
+        amount = quantize_money(abs(entry.amount_tl))
+        if not code or code.startswith("102") or amount <= Decimal("0.00"):
+            return False
+        self._counter_entries.append(
+            BookedEntry(
+                account_code=code,
+                entry_date=entry.entry_date,
+                direction=entry.direction,
+                amount_tl=amount,
+                entry_no=entry.entry_no.strip(),
+                source_file=entry.source_file.strip(),
+            )
+        )
+        return True
+
     def add_journal_entries(
         self,
         entries: Sequence[JournalEntry],
         *,
         source_file: str = "",
     ) -> int:
-        """`JournalEntry` listesinden tüm `102.*` bacaklarını indekse ekler."""
+        """`JournalEntry` listesinden `102.*` (ve grup toplamı için diğer) bacakları ekler."""
         added = 0
         for item in entries:
             code = item.account_code.strip()
+            if not code:
+                continue
+            src = source_file or item.source
             if not code.startswith("102"):
+                if item.debit > 0:
+                    self.add_counter_entry(
+                        BookedEntry(
+                            account_code=code,
+                            entry_date=item.entry_date,
+                            direction="in",
+                            amount_tl=item.debit,
+                            entry_no=item.entry_no,
+                            source_file=src,
+                        )
+                    )
+                if item.credit > 0:
+                    self.add_counter_entry(
+                        BookedEntry(
+                            account_code=code,
+                            entry_date=item.entry_date,
+                            direction="out",
+                            amount_tl=item.credit,
+                            entry_no=item.entry_no,
+                            source_file=src,
+                        )
+                    )
                 continue
             if item.debit > 0:
                 ok = self.add_entry(
@@ -118,7 +162,7 @@ class BookedLedgerIndex:
                         direction="in",
                         amount_tl=item.debit,
                         entry_no=item.entry_no,
-                        source_file=source_file or item.source,
+                        source_file=src,
                     )
                 )
                 added += int(ok)
@@ -130,7 +174,7 @@ class BookedLedgerIndex:
                         direction="out",
                         amount_tl=item.credit,
                         entry_no=item.entry_no,
-                        source_file=source_file or item.source,
+                        source_file=src,
                     )
                 )
                 added += int(ok)
@@ -203,6 +247,43 @@ class BookedLedgerIndex:
             if any(abs(e.amount_tl - target_tl) <= amount_tolerance for e in entries):
                 matches.add(acc_code)
         return next(iter(matches)) if len(matches) == 1 else None
+
+    def _iter_group_candidates(
+        self,
+        clean_bank: str,
+        opposite_dir: str,
+    ) -> list[BookedEntry]:
+        candidates: list[BookedEntry] = []
+        for (acc_code, _entry_date, entry_dir), entries in self._buckets.items():
+            if acc_code != clean_bank and entry_dir == opposite_dir:
+                candidates.extend(entries)
+        candidates.extend(e for e in self._counter_entries if e.direction == opposite_dir)
+        return candidates
+
+    def find_group_total_counter_account(
+        self,
+        bank_account_code: str,
+        *,
+        txn_date: date,
+        direction: Literal["in", "out"],
+        total_tl: Decimal,
+        day_tolerance: int = VIRMAN_DAY_TOLERANCE,
+        amount_tolerance: Decimal = FX_TL_TOLERANCE,
+    ) -> str | None:
+        """Parçalı transfer grup toplamıyla eşleşen tekil karşı hesabı bulur."""
+        target_tl = quantize_money(abs(total_tl))
+        if target_tl <= Decimal("0.00"):
+            return None
+        opposite_dir = "out" if direction == "in" else "in"
+        hits: list[str] = []
+        for entry in self._iter_group_candidates(bank_account_code.strip(), opposite_dir):
+            if abs((txn_date - entry.entry_date).days) > day_tolerance:
+                continue
+            if abs(entry.amount_tl - target_tl) <= amount_tolerance:
+                hits.append(entry.account_code)
+                if len(hits) > 1:
+                    return None
+        return hits[0] if len(hits) == 1 else None
 
     @classmethod
     def from_files(
