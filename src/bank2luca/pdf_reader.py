@@ -29,6 +29,8 @@ SCANNED_PDF_WARNING = (
 )
 MIN_DIGITAL_TEXT_CHARS = 40
 BALANCE_TOLERANCE = Decimal("0.01")
+_WHITESPACE_RE = re.compile(r"\s+")
+_CURRENCY_SUFFIX_RE = re.compile(r"\s*(?:TL|TRY|USD|EUR|GBP|CHF)\b", re.IGNORECASE)
 
 DATE_TOKEN_RE = PDF_DATE_TOKEN_RE
 AMOUNT_TOKEN_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:\.\d{3})+,\d{1,4}|\d+,\d{1,4}|\d+\.\d{2,4}|\d+)$")
@@ -110,7 +112,7 @@ def is_text_based_pdf(path: Path, *, min_chars: int = MIN_DIGITAL_TEXT_CHARS) ->
             total = 0
             for page in pdf.pages:
                 text = page.extract_text() or ""
-                total += len(re.sub(r"\s+", "", text))
+                total += len(_WHITESPACE_RE.sub("", text))
                 if total >= min_chars:
                     return True
             return False
@@ -123,7 +125,7 @@ def parse_pdf_amount(raw: str) -> Decimal | None:
     if not raw:
         return None
     cleaned = raw.replace("\xa0", " ").strip()
-    cleaned = re.sub(r"\s*(?:TL|TRY|USD|EUR|GBP|CHF)\b", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = _CURRENCY_SUFFIX_RE.sub("", cleaned).strip()
     if DOT4_AMOUNT_RE.match(cleaned):
         return Decimal(cleaned)
     return parse_turkish_decimal(cleaned)
