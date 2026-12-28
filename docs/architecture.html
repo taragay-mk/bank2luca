@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>bank2luca — Technical Architecture Briefing (v0.6.10)</title>
+  <meta name="description" content="Detailed technical architecture briefing for bank2luca v0.6.10: module layers, lines of code, invariants, dependency DAG, pipeline mechanics, security posture, and trade-offs." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f5f7fa;
+      --surface: #ffffff;
+      --surface-alt: #eef2f7;
+      --navy-950: #0b1b29;
+      --navy-900: #0f2537;
+      --navy-800: #163652;
+      --navy-700: #1f4e78;
+      --navy-600: #2a669c;
+      --navy-100: #dbe6f2;
+      --navy-50: #edf3f9;
+      --text: #102030;
+      --text-muted: #4b5d70;
+      --text-soft: #6c7d90;
+      --border: #d5dde7;
+      --ok: #0d7a5f;
+      --ok-bg: #e3f5ee;
+      --ok-border: #a7dec8;
+      --warn: #92400e;
+      --warn-bg: #fef3c7;
+      --warn-border: #f5d27b;
+      --info: #1d4ed8;
+      --info-bg: #e8f0fe;
+      --info-border: #b8cef8;
+      --purple: #5b21b6;
+      --purple-bg: #f1ebff;
+      --purple-border: #d5c3fa;
+      --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --max-w: 1220px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.56;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--navy-700); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.86em;
+      background: var(--navy-50);
+      border: 1px solid var(--navy-100);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--navy-900);
+    }
+
+    .container {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
+    .topbar {
+      background: var(--navy-950);
+      color: #dbe7f3;
+      padding: 14px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+    }
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      color: #fff;
+      font-size: 1rem;
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      background: linear-gradient(135deg, var(--navy-600), var(--navy-800));
+      display: grid;
+      place-items: center;
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 600;
+    }
+    .nav {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 0.85rem;
+    }
+    .nav a { color: #b7cae0; }
+    .nav a:hover { color: #fff; text-decoration: none; }
+
+    /* Hero */
+    .hero {
+      background:
+        radial-gradient(circle at 88% 15%, rgba(42, 102, 156, 0.16), transparent 36%),
+        linear-gradient(180deg, #ffffff 0%, var(--bg) 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 46px 0 38px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: var(--navy-50);
+      border: 1px solid var(--navy-100);
+      color: var(--navy-700);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 600;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(1.75rem, 3vw, 2.35rem);
+      letter-spacing: -0.025em;
+      color: var(--navy-950);
+      line-height: 1.15;
+    }
+    .lead {
+      margin: 0;
+      max-width: 78ch;
+      color: var(--text-muted);
+      font-size: 1rem;
+    }
+
+    /* KPI Strip */
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 12px;
+      margin-top: 26px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      box-shadow: 0 1px 2px rgba(15, 37, 55, 0.04);
+    }
+    .kpi-val {
+      font-family: var(--mono);
+      font-size: 1.25rem;
+      font-weight: 600;
+      color: var(--navy-900);
+      line-height: 1.2;
+    }
+    .kpi-lbl {
+      font-size: 0.74rem;
+      color: var(--text-soft);
+      margin-top: 4px;
+    }
+
+    /* Sections */
+    main { padding: 36px 0 64px; }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 30px;
+      margin-bottom: 24px;
+      box-shadow: 0 4px 16px -12px rgba(15, 37, 55, 0.14);
+    }
+    h2 {
+      margin: 0 0 6px;
+      font-size: 1.32rem;
+      letter-spacing: -0.02em;
+      color: var(--navy-950);
+    }
+    .section-sub {
+      margin: 0 0 20px;
+      color: var(--text-muted);
+      font-size: 0.92rem;
+    }
+    h3 {
+      margin: 24px 0 10px;
+      font-size: 0.98rem;
+      color: var(--navy-800);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .layer-tag {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--navy-50);
+      border: 1px solid var(--navy-100);
+      color: var(--navy-700);
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-top: 8px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+    thead {
+      background: var(--navy-900);
+      color: #fff;
+    }
+    th {
+      text-align: left;
+      padding: 10px 12px;
+      font-weight: 600;
+      font-size: 0.76rem;
+      white-space: nowrap;
+    }
+    th.num, td.num {
+      text-align: right;
+      font-family: var(--mono);
+      white-space: nowrap;
+    }
+    td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: #f8fafd; }
+    td.mod { font-family: var(--mono); font-size: 0.8rem; font-weight: 600; white-space: nowrap; color: var(--navy-900); }
+
+    /* Diagram */
+    .diagram-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      overflow-x: auto;
+    }
+    .diagram-box svg {
+      display: block;
+      width: 100%;
+      min-width: 780px;
+      height: auto;
+    }
+
+    /* Cards & Lists */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 18px;
+      margin-top: 14px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-top: 14px;
+    }
+    .card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+    }
+    .card h4 {
+      margin: 0 0 8px;
+      font-size: 0.94rem;
+      color: var(--navy-900);
+    }
+    .card p, .card li {
+      font-size: 0.87rem;
+      color: var(--text-muted);
+      margin: 0;
+    }
+    .card ul {
+      margin: 0;
+      padding-left: 18px;
+      display: grid;
+      gap: 7px;
+    }
+
+    /* Cascade Steps */
+    .steps {
+      display: grid;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .step {
+      display: grid;
+      grid-template-columns: 36px 210px 1fr auto;
+      gap: 14px;
+      align-items: center;
+      padding: 13px 16px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.87rem;
+    }
+    .step-num {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--navy-800);
+      color: #fff;
+      font-family: var(--mono);
+      font-weight: 600;
+      display: grid;
+      place-items: center;
+      font-size: 0.82rem;
+    }
+    .step-name { font-weight: 700; color: var(--navy-950); }
+    .step-desc { color: var(--text-muted); }
+    .badge {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .b-info { background: var(--info-bg); color: var(--info); border-color: var(--info-border); }
+    .b-ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }
+    .b-purple { background: var(--purple-bg); color: var(--purple); border-color: var(--purple-border); }
+    .b-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
+
+    /* Fan-in bars */
+    .fanin-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px 24px;
+      margin-top: 12px;
+    }
+    .bar-row {
+      display: grid;
+      grid-template-columns: 138px 1fr 44px;
+      gap: 10px;
+      align-items: center;
+      font-size: 0.82rem;
+    }
+    .bar-track {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--surface-alt);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--navy-700), var(--navy-600));
+    }
+    .bar-label { font-family: var(--mono); color: var(--navy-900); font-weight: 500; }
+    .bar-num { font-family: var(--mono); color: var(--text-muted); text-align: right; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 24px 0 40px;
+      color: var(--text-soft);
+      font-size: 0.82rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    @media (max-width: 980px) {
+      .kpis { grid-template-columns: repeat(3, 1fr); }
+      .grid-2, .grid-3, .fanin-grid { grid-template-columns: 1fr; }
+      .step { grid-template-columns: 32px 1fr; }
+      .step-desc, .step .badge { grid-column: 1 / -1; justify-self: start; }
+    }
+    @media (max-width: 600px) {
+      .kpis { grid-template-columns: repeat(2, 1fr); }
+      section { padding: 20px 18px; }
+    }
+    @media print {
+      .topbar { position: static; background: #fff; color: var(--text); border-bottom: 2px solid var(--navy-900); }
+      .topbar a, .brand { color: var(--navy-900); }
+      body { background: #fff; }
+      section { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span class="brand-mark">b2l</span>
+        <span>bank2luca · Architecture Briefing</span>
+      </div>
+      <nav class="nav">
+        <a href="#summary">Summary</a>
+        <a href="#flow">Execution Flow</a>
+        <a href="#modules">Modules &amp; LOC</a>
+        <a href="#pipeline">Pipeline</a>
+        <a href="#fanin">Fan-In DAG</a>
+        <a href="#assessment">Assessment</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="hero" id="summary">
+    <div class="container">
+      <div class="eyebrow">v0.6.10 · commit 54cb50b · 2026-12-28</div>
+      <h1>Technical Architecture Briefing</h1>
+      <p class="lead">
+        <code>bank2luca</code> is a local-first, single-process Python 3.11+ CLI application that transforms
+        Turkish bank statements (<code>.csv</code>, <code>.xlsx</code>, <code>.xls</code>, digital <code>.pdf</code>)
+        into balanced <strong>Luca MMP 14-column (<code>A:N</code>) <code>MF</code> mahsup fişi</strong> Excel
+        workbooks plus an auditable review report — with zero <code>pandas</code> dependency, strict
+        <code>Decimal</code> precision, and a deterministic-first matching cascade.
+      </p>
+      <div class="kpis">
+        <div class="kpi">
+          <div class="kpi-val">32</div>
+          <div class="kpi-lbl">Python Modules (<code>src/</code>)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">13,433</div>
+          <div class="kpi-lbl">Raw Lines (11,936 SLOC)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">4</div>
+          <div class="kpi-lbl">Runtime Deps (0 pandas)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">0</div>
+          <div class="kpi-lbl">Circular Imports (DAG)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">C901 ≤ 10</div>
+          <div class="kpi-lbl">Hard Complexity Lock</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">219 / 90%</div>
+          <div class="kpi-lbl">Tests &amp; Line Coverage</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <main class="container">
+
+    <section>
+      <h2>1. Executive Summary &amp; Engineering Envelope</h2>
+      <p class="section-sub">Key runtime, packaging, data-model, and CI constraints governing the repository.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Dimension</th><th>Specification</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Runtime dependencies</strong></td><td>4 only: <code>openpyxl&gt;=3.1</code>, <code>httpx&gt;=0.27</code>, <code>rich&gt;=13.7</code>, <code>pdfplumber&gt;=0.11</code> (<strong>zero <code>pandas</code></strong>)</td></tr>
+            <tr><td><strong>Production code</strong></td><td><strong>32 <code>.py</code> modules</strong> · <strong>13,433 raw lines</strong> (<strong>11,936 SLOC</strong>) in <code>src/bank2luca/</code></td></tr>
+            <tr><td><strong>Embedded assets</strong></td><td><strong>11 TOML files</strong> · <strong>720 lines</strong> (9 bank profiles, <code>default_rules.toml</code>, 70-bank TCMB 2026 registry)</td></tr>
+            <tr><td><strong>Test suite</strong></td><td><strong>33 <code>.py</code> files</strong> · <strong>9,912 lines</strong> + <strong>5 golden JSON snapshots</strong> (478 lines) · <strong>219 tests / 90% coverage</strong></td></tr>
+            <tr><td><strong>Docs &amp; config</strong></td><td>~1,864 lines (<code>docs/index.html</code>: 1,233; <code>CHANGELOG.md</code>: 195; <code>README.md</code>: 165; <code>PORTABILITY.md</code>: 119; config/CI: 152)</td></tr>
+            <tr><td><strong>Arithmetic model</strong></td><td>Exact <code>Decimal</code> (<code>TWO_DP = 0.01</code>, <code>ROUND_HALF_UP</code>); zero floating-point money calculations</td></tr>
+            <tr><td><strong>State &amp; tenancy</strong></td><td>Directory-scoped isolation (<code>1 folder = 1 company</code>); JSON state (<code>data/memory.json</code>, <code>data/accounts_cache.json</code>), POSIX <code>0600</code>, SHA-256 idempotency</td></tr>
+            <tr><td><strong>CI matrix</strong></td><td>Ubuntu (Python 3.11, 3.12 w/ coverage, 3.13) + Windows 11 (Python 3.12) in <code>.github/workflows/ci.yml</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="flow">
+      <h2>2. End-to-End Execution Flow</h2>
+      <p class="section-sub">Functional core with immutable <code>@dataclass(frozen=True)</code> value objects, shared per-run caches, and explicit warning propagation.</p>
+      <div class="diagram-box">
+        <svg viewBox="0 0 980 280" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="bank2luca execution pipeline diagram">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#2a669c" />
+            </marker>
+          </defs>
+          <!-- Row 1 -->
+          <rect x="12" y="20" width="170" height="68" rx="8" fill="#ffffff" stroke="#1f4e78" stroke-width="1.5" />
+          <text x="97" y="44" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">Workspace (PWD)</text>
+          <text x="97" y="61" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10.5" fill="#4b5d70">1 folder = 1 company</text>
+          <text x="97" y="75" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#6c7d90">CSV · XLSX · XLS · PDF</text>
+
+          <line x1="182" y1="54" x2="210" y2="54" stroke="#2a669c" stroke-width="1.6" marker-end="url(#arrow)" />
+
+          <rect x="212" y="20" width="180" height="68" rx="8" fill="#edf3f9" stroke="#2a669c" stroke-width="1.5" />
+          <text x="302" y="44" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">auto_discover.py</text>
+          <text x="302" y="61" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10.5" fill="#4b5d70">Classify files &amp; profiles</text>
+          <text x="302" y="75" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#6c7d90">Isolated LibreOffice .xls</text>
+
+          <line x1="392" y1="54" x2="420" y2="54" stroke="#2a669c" stroke-width="1.6" marker-end="url(#arrow)" />
+
+          <rect x="422" y="20" width="175" height="68" rx="8" fill="#edf3f9" stroke="#2a669c" stroke-width="1.5" />
+          <text x="509" y="44" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">company_identity.py</text>
+          <text x="509" y="61" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10.5" fill="#4b5d70">Active entity detection</text>
+          <text x="509" y="75" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#6c7d90">Foreign-file guard</text>
+
+          <line x1="597" y1="54" x2="625" y2="54" stroke="#2a669c" stroke-width="1.6" marker-end="url(#arrow)" />
+
+          <rect x="627" y="20" width="170" height="68" rx="8" fill="#e8f0fe" stroke="#1d4ed8" stroke-width="1.5" />
+          <text x="712" y="44" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">Pass 0: Caches</text>
+          <text x="712" y="61" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#4b5d70">sha · journal · muavin</text>
+          <text x="712" y="75" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#6c7d90">rules_bundle · Ollama</text>
+
+          <line x1="797" y1="54" x2="825" y2="54" stroke="#2a669c" stroke-width="1.6" marker-end="url(#arrow)" />
+
+          <rect x="827" y="20" width="141" height="68" rx="8" fill="#e8f0fe" stroke="#1d4ed8" stroke-width="1.5" />
+          <text x="897" y="44" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">booked_ledger</text>
+          <text x="897" y="61" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#4b5d70">e-Defter &gt; Yevmiye</text>
+          <text x="897" y="75" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#6c7d90">&gt; 102 Muavin</text>
+
+          <!-- Connector down to Row 2 -->
+          <path d="M 897 88 L 897 118 L 97 118 L 97 148" fill="none" stroke="#2a669c" stroke-width="1.6" marker-end="url(#arrow)" />
+
+          <!-- Row 2 -->
+          <rect x="12" y="150" width="170" height="76" rx="8" fill="#e3f5ee" stroke="#0d7a5f" stroke-width="1.5" />
+          <text x="97" y="176" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">Pass 1: virman_index</text>
+          <text x="97" y="193" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#4b5d70">CrossStatementIndex</text>
+          <text x="97" y="208" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#0d7a5f">TRY ↔ FX &amp; 646/656</text>
+
+          <line x1="182" y1="188" x2="210" y2="188" stroke="#2a669c" stroke-width="1.6" marker-end="url(#arrow)" />
+
+          <rect x="212" y="150" width="198" height="76" rx="8" fill="#e3f5ee" stroke="#0d7a5f" stroke-width="1.5" />
+          <text x="311" y="176" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">Pass 2: pipeline.py</text>
+          <text x="311" y="193" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#4b5d70">Parse + Bakiye check · Booked</text>
+          <text x="311" y="208" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#4b5d70">Rules → Memory → Chart → LLM</text>
+
+          <line x1="410" y1="188" x2="438" y2="188" stroke="#2a669c" stroke-width="1.6" marker-end="url(#arrow)" />
+
+          <rect x="440" y="150" width="166" height="76" rx="8" fill="#f1ebff" stroke="#5b21b6" stroke-width="1.5" />
+          <text x="523" y="176" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">Pass 3: Group-Sum</text>
+          <text x="523" y="193" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#4b5d70">FAST split transfers</text>
+          <text x="523" y="208" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#5b21b6">N-to-1 same-day match</text>
+
+          <line x1="606" y1="188" x2="634" y2="188" stroke="#2a669c" stroke-width="1.6" marker-end="url(#arrow)" />
+
+          <rect x="636" y="150" width="162" height="76" rx="8" fill="#ffffff" stroke="#0f2537" stroke-width="1.5" />
+          <text x="717" y="176" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">luca_writer.py</text>
+          <text x="717" y="193" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#4b5d70">14-col MF ≤400/sheet</text>
+          <text x="717" y="208" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#6c7d90">Intact AKPOS + Review</text>
+
+          <line x1="798" y1="188" x2="826" y2="188" stroke="#2a669c" stroke-width="1.6" marker-end="url(#arrow)" />
+
+          <rect x="828" y="150" width="140" height="76" rx="8" fill="#fef3c7" stroke="#92400e" stroke-width="1.5" />
+          <text x="898" y="176" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f2537">luca_verifier.py</text>
+          <text x="898" y="193" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#92400e">Read-only verify</text>
+          <text x="898" y="208" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="#6c7d90">Balance &amp; safety gate</text>
+
+          <!-- Caption -->
+          <text x="490" y="260" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="11" fill="#6c7d90">Deterministic layers always short-circuit before optional local Ollama LLM; unmatched rows land on 999.99.999 with review_required=True.</text>
+        </svg>
+      </div>
+    </section>
+
+    <section id="modules">
+      <h2>3. Complete Module Inventory &amp; Lines of Code</h2>
+      <p class="section-sub">Grouped strictly by architectural layer. <code>Raw</code> = total lines; <code>SLOC</code> = non-blank/non-comment lines; <code>C / F</code> = top-level classes / functions; <code>Fan-in</code> = importing modules.</p>
+
+      <h3>Layer 0 — Foundation &amp; Zero-Internal-Dependency Leaves <span class="layer-tag">5 files · 734 raw</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Module</th><th class="num">Raw</th><th class="num">SLOC</th><th class="num">C / F</th><th class="num">Fan-in</th><th>Responsibility</th></tr></thead>
+          <tbody>
+            <tr><td class="mod">models.py</td><td class="num">246</td><td class="num">209</td><td class="num">9 / 1</td><td class="num">21</td><td>Frozen dataclasses (<code>StatementRow</code>, <code>AccountInfo</code>, <code>Rule</code>, <code>MatchDecision</code>, <code>VoucherLine</code>, <code>JournalEntry</code>, <code>ProfileConfig</code>, <code>IngestedFileRecord</code>, <code>PipelineResult</code>), <code>UNMATCHED_FALLBACK_CODE</code>, <code>FX_TL_TOLERANCE</code>, <code>VIRMAN_DAY_TOLERANCE</code>.</td></tr>
+            <tr><td class="mod">text_safety.py</td><td class="num">271</td><td class="num">211</td><td class="num">0 / 18</td><td class="num">5</td><td>SQL/e-Defter safe text sanitization, <code>cp1254</code> compliance (<code>is_edefter_safe</code>), FX-rate-preserving truncation, <code>normalize_doc_no</code> (<code>math.isfinite</code>).</td></tr>
+            <tr><td class="mod">safe_xml.py</td><td class="num">153</td><td class="num">138</td><td class="num">1 / 5</td><td class="num">4</td><td>XXE/DTD/ENTITY-blocking XML parser, streaming 64 MiB ZIP member cap, recursive <code>iter_zip_xml_members()</code> with <code>max_members</code> + cumulative byte budget, <code>_ZipLimitError</code>.</td></tr>
+            <tr><td class="mod">assets.py</td><td class="num">59</td><td class="num">44</td><td class="num">0 / 6</td><td class="num">4</td><td>Package-safe TOML loader via <code>importlib.resources.files("bank2luca")</code> (wheel/editable/zip-import safe).</td></tr>
+            <tr><td class="mod">__init__.py</td><td class="num">5</td><td class="num">3</td><td class="num">0 / 0</td><td class="num">—</td><td>Package metadata and version export.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Layer 1 — Normalization, Registry, Tabular I/O &amp; Workspace <span class="layer-tag">5 files · 1,729 raw</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Module</th><th class="num">Raw</th><th class="num">SLOC</th><th class="num">C / F</th><th class="num">Fan-in</th><th>Responsibility</th></tr></thead>
+          <tbody>
+            <tr><td class="mod">tabular.py</td><td class="num">408</td><td class="num">354</td><td class="num">0 / 21</td><td class="num">18</td><td>Turkish <code>Decimal</code> parser (<code>allow_thousands_dot=False</code> for FX rates), date parsing, <code>safe_cell()</code> formula guard, CSV (<code>utf-8-sig</code>→<code>cp1254</code>, <code>\r\n</code>/<code>\r</code>→<code>\n</code>, mojibake repair, quoted multiline), multi-sheet <code>openpyxl</code> reader.</td></tr>
+            <tr><td class="mod">normalization.py</td><td class="num">387</td><td class="num">345</td><td class="num">0 / 13</td><td class="num">9</td><td>Turkish folding, stop words (<code>av</code>, <code>dr</code>, <code>smmm</code>, <code>ymm</code>), cached <code>extract_core_company_tokens()</code>, IBAN/suffix extraction, <code>tokens_match_fuzzy</code>, email/TR-GSM masking.</td></tr>
+            <tr><td class="mod">bank_registry.py</td><td class="num">193</td><td class="num">156</td><td class="num">1 / 13</td><td class="num">7</td><td>Loads 70-bank TCMB 2026 registry (<code>tcmb_banks.toml</code>, 422 lines); bank-code/IBAN/alias lookup and name stripping with precompiled regexes.</td></tr>
+            <tr><td class="mod">sanitizer.py</td><td class="num">562</td><td class="num">494</td><td class="num">0 / 24</td><td class="num">11</td><td>Noise stripping, sender/receiver extraction (fast Turkish-folded pre-check), FX detail extraction, <code>is_same_core_entity()</code>, standardized Luca descriptions.</td></tr>
+            <tr><td class="mod">workspace.py</td><td class="num">179</td><td class="num">156</td><td class="num">1 / 4</td><td class="num">5</td><td>Workspace layout, centralized <code>atomic_write_text()</code> (<code>NamedTemporaryFile</code>, POSIX <code>0o600</code>, <code>except BaseException:</code> cleanup, <code>replace()</code>), traversal-guarded <code>init_profile_file()</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Layer 2 — Ingestion, Discovery, Identity &amp; Chart/Memory State <span class="layer-tag">8 files · 4,075 raw</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Module</th><th class="num">Raw</th><th class="num">SLOC</th><th class="num">C / F</th><th class="num">Fan-in</th><th>Responsibility</th></tr></thead>
+          <tbody>
+            <tr><td class="mod">pdf_reader.py</td><td class="num">764</td><td class="num">674</td><td class="num">3 / 30</td><td class="num">6</td><td>Coordinate-based <code>pdfplumber</code> digital PDF parser, short-circuit digital-text check, header currency detection preserving explicit <code>TRY</code> anchors, running-balance gate, precompiled regexes.</td></tr>
+            <tr><td class="mod">statement_parser.py</td><td class="num">352</td><td class="num">313</td><td class="num">0 / 15</td><td class="num">1</td><td>Unified CSV/XLSX/PDF parser, B/A direction mapping, <code>currency_explicit</code> preservation, <code>parse_statement_file_with_warnings()</code>, <code>check_running_balance_continuity()</code>.</td></tr>
+            <tr><td class="mod">auto_discover.py</td><td class="num">479</td><td class="num">408</td><td class="num">1 / 25</td><td class="num">3</td><td>Recursive file classification, profile auto-detection, cross-platform LibreOffice lookup (Linux/Windows/macOS), isolated <code>TemporaryDirectory()</code> <code>.xls</code>→<code>.xlsx</code> conversion.</td></tr>
+            <tr><td class="mod">company_identity.py</td><td class="num">180</td><td class="num">151</td><td class="num">1 / 9</td><td class="num">1</td><td>Infers active company from e-Defter/Yevmiye/Mizan (or statement majority) and flags/skips foreign-company statements.</td></tr>
+            <tr><td class="mod">chart.py</td><td class="num">863</td><td class="num">772</td><td class="num">1 / 22</td><td class="num">9</td><td>Luca Mizan loader, closed-account filtering, leaf-only enforcement, currency compatibility, precomputed leaf index, <code>102.*</code> and counterpart (<code>120/320/131/331/431/159/...</code>) matching.</td></tr>
+            <tr><td class="mod">memory.py</td><td class="num">366</td><td class="num">337</td><td class="num">1 / 1</td><td class="num">6</td><td><code>MemoryStore</code>: JSON counterparty memory, <code>_token_cache</code>, non-destructive <code>bank_map</code> merge on <code>import</code>, SHA-256 <code>ingested_files</code>, KVKK/GDPR <code>forget()</code>.</td></tr>
+            <tr><td class="mod">journal_learner.py</td><td class="num">457</td><td class="num">407</td><td class="num">0 / 17</td><td class="num">4</td><td>In-memory GİB e-Defter XML/ZIP parsing (UTF-16 BOM/NUL, size cap) and multi-sheet Luca Yevmiye XLSX grouped by <code>(entry_date, entry_no)</code>; no <code>date.today()</code> fallback.</td></tr>
+            <tr><td class="mod">booked_ledger.py</td><td class="num">614</td><td class="num">566</td><td class="num">2 / 9</td><td class="num">3</td><td>Multi-sheet <code>BookedLedgerIndex</code> (<code>e-Defter &gt; Yevmiye &gt; 102 Muavin</code> + prior Luca outputs), 1-1 multiset consumption on <code>(account, date, direction, amount)</code>, bucketed counter-entries.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Layer 3 — Accounting Intelligence, Virman Matching &amp; Rules <span class="layer-tag">6 files · 2,852 raw</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Module</th><th class="num">Raw</th><th class="num">SLOC</th><th class="num">C / F</th><th class="num">Fan-in</th><th>Responsibility</th></tr></thead>
+          <tbody>
+            <tr><td class="mod">accounting_rules.py</td><td class="num">881</td><td class="num">783</td><td class="num">0 / 24</td><td class="num">1</td><td>Deterministic domain rules: time deposits/stopaj, loans, cards, <code>icra</code> (<code>369.*</code>), guarantee letters (<code>780.*</code>/<code>770.*</code>), POS/ÖKC maintenance, <code>AKPOS</code> <code>KS:</code> commissions, tax/SGK, payroll, fees.</td></tr>
+            <tr><td class="mod">bank_account_selectors.py</td><td class="num">467</td><td class="num">403</td><td class="num">0 / 20</td><td class="num">1</td><td>Chart-driven bank-scoped leaf account selectors (<code>exclude_substrings</code> before singleton check) for fees, POS (<code>108.*</code>), withholding tax, interest, payroll.</td></tr>
+            <tr><td class="mod">virman_rules.py</td><td class="num">554</td><td class="num">488</td><td class="num">0 / 19</td><td class="num">1</td><td>Self-company <code>102 ↔ 102</code> detection (sender+receiver core, IBAN, suffix, TCMB code, local <code>[virman].tags</code>) and FX deal matching with non-<code>vadeli</code> TRY fallback.</td></tr>
+            <tr><td class="mod">virman_index.py</td><td class="num">445</td><td class="num">406</td><td class="num">3 / 7</td><td class="num">1</td><td>Bucketed <code>CrossStatementIndex</code> and <code>IntraCompanyTransferRegistry</code>: symmetric <code>TRY ↔ EUR/USD</code> via <code>tl_amount</code>, directional round-trips, <code>find_fx_spread_match()</code> (<code>646</code>/<code>656</code>), <code>resolve_group_sum_matches()</code>.</td></tr>
+            <tr><td class="mod">reversal_pairs.py</td><td class="num">153</td><td class="num">139</td><td class="num">0 / 4</td><td class="num">2</td><td>Same-day/amount/currency reversal &amp; refund pairing; requires explicit <code>reference</code> when counterparty is empty.</td></tr>
+            <tr><td class="mod">rules_engine.py</td><td class="num">352</td><td class="num">307</td><td class="num">1 / 15</td><td class="num">4</td><td>Single-read merge of <code>default_rules.toml</code> and optional <code>rules/local_rules.toml</code>; <code>@lru_cache(maxsize=128)</code> compiled regexes.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Layer 4 — External Integrations &amp; LLM Guardrails <span class="layer-tag">3 files · 1,048 raw</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Module</th><th class="num">Raw</th><th class="num">SLOC</th><th class="num">C / F</th><th class="num">Fan-in</th><th>Responsibility</th></tr></thead>
+          <tbody>
+            <tr><td class="mod">tcmb.py</td><td class="num">256</td><td class="num">225</td><td class="num">3 / 3</td><td class="num">2</td><td>Stdlib TCMB XML FX client: HTTPS redirect guard, 2 MiB cap, JSON disk cache (warns if corrupt, skips empty XML), <strong>15-day</strong> holiday lookback with exhaustion warning, circuit breaker.</td></tr>
+            <tr><td class="mod">llm_client.py</td><td class="num">543</td><td class="num">476</td><td class="num">3 / 14</td><td class="num">2</td><td>Ollama <code>/api/tags</code> discovery, <code>think: false</code>, local auto-start, loopback-only <code>http://</code> (<code>https://</code> + <code>--allow-remote-llm</code> for remote), strict PII masking (never sends raw description), aligned <code>[:15]</code> candidate slice.</td></tr>
+            <tr><td class="mod">llm_guards.py</td><td class="num">249</td><td class="num">231</td><td class="num">0 / 7</td><td class="num">1</td><td>Post-LLM firewall: blocks self-accounts, parent/closed accounts, cross-bank/currency mismatches, loose <code>"virman"</code> bypasses, <code>679.*</code> on insurance refunds, and fuzzy cari mismatches.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Layer 5 — Orchestration, Output, Verification &amp; Presentation <span class="layer-tag">5 files · 2,995 raw</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Module</th><th class="num">Raw</th><th class="num">SLOC</th><th class="num">C / F</th><th class="num">Fan-in</th><th>Responsibility</th></tr></thead>
+          <tbody>
+            <tr><td class="mod">pipeline.py</td><td class="num">1,023</td><td class="num">955</td><td class="num">0 / 22</td><td class="num">1</td><td>Core statement processor: parse, balance continuity, booked filter, reversal pairs, cascade, <code>_reject_self_account()</code>, TCMB/LLM fallback, quality alarms, <code>reserved_output_paths</code> collision handling.</td></tr>
+            <tr><td class="mod">luca_writer.py</td><td class="num">525</td><td class="num">475</td><td class="num">0 / 15</td><td class="num">6</td><td>14-column (<code>A:N</code>) <code>MF</code> voucher writer (≤400 rows/sheet, intact multi-line <code>TRY</code>-only <code>AKPOS</code>), explicit <code>ValueError</code> checks, exact <code>Decimal</code> balance check, <code>Inceleme_Raporu.xlsx</code>.</td></tr>
+            <tr><td class="mod">luca_verifier.py</td><td class="num">191</td><td class="num">167</td><td class="num">1 / 7</td><td class="num">1</td><td>Read-only <code>bank2luca verify</code> auditor: headers, ≤400 rows/sheet, cross-sheet <code>Borç == Alacak</code>, unique <code>Evrak No</code>, matching dates, <code>999.99.999</code> warnings, <code>MF</code>, unescaped formulas, <code>is_edefter_safe</code>.</td></tr>
+            <tr><td class="mod">cli_render.py</td><td class="num">252</td><td class="num">222</td><td class="num">0 / 11</td><td class="num">1</td><td><code>rich</code> summary tables, discovery output, clamped <code>Det.%</code>, quality alarms, interactive <code>102.*</code> binding prompts.</td></tr>
+            <tr><td class="mod">cli.py</td><td class="num">1,004</td><td class="num">921</td><td class="num">0 / 28</td><td class="num">0</td><td>Argparse CLI &amp; dispatcher for parameterless PWD mode plus 7 subcommands (<code>run</code>, <code>learn</code>, <code>profile-init</code>, <code>export</code>, <code>import</code>, <code>forget</code>, <code>verify</code>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h4>Embedded TOML Assets (720 lines)</h4>
+          <ul>
+            <li><code>tcmb_banks.toml</code> — <strong>422 lines</strong> (70 TCMB 2026 banks)</li>
+            <li><code>rules/default_rules.toml</code> — <strong>112 lines</strong> (portable role-based defaults)</li>
+            <li>9 bank profiles — <strong>186 lines</strong> (<code>standard</code>, <code>signed_amount</code>, <code>pdf_digital</code>, <code>akbank_csv</code>, <code>akpos_csv</code>, <code>garanti_xlsx</code>, <code>isbank_xlsx</code>, <code>qnb_xlsx</code>, <code>vakifbank_xlsx</code>)</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>Test Suite (9,912 .py lines + 478 JSON lines)</h4>
+          <ul>
+            <li><strong>28 test modules</strong> (largest: <code>test_virman_and_cross_index.py</code> 707L, <code>test_llm_guards_and_counterpart.py</code> 506L, <code>test_pdf_reader.py</code> 493L)</li>
+            <li><strong>Golden E2E suite</strong> — pure-Python <code>builders.py</code> (244L) + <code>test_golden_e2e.py</code> (171L) + 5 JSON snapshots (478L), <strong>zero binary fixtures</strong></li>
+            <li>Covers <code>TRY XLSX</code>, <code>EUR XLSX</code>, <code>CP1254 CRLF CSV</code>, multi-page <code>PDF</code>, and 420-row multi-sheet <code>AKPOS</code></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="pipeline">
+      <h2>4. Decision Pipeline &amp; Safety Invariants</h2>
+      <p class="section-sub">Strict deterministic-first cascade — optional LLM runs only after all deterministic and group-sum passes fail.</p>
+      <div class="steps">
+        <div class="step">
+          <div class="step-num">1</div>
+          <div class="step-name">Pre-Filter</div>
+          <div class="step-desc">1-1 multiset elimination against <code>e-Defter &gt; Yevmiye &gt; 102 Muavin</code> (kept live as a virman index under <code>--include-booked</code>) plus currency-aware reversal pairing.</div>
+          <span class="badge b-info">booked / reversal_pair</span>
+        </div>
+        <div class="step">
+          <div class="step-num">2</div>
+          <div class="step-name">Deterministic Rules</div>
+          <div class="step-desc">Proven self-company <code>102 ↔ 102</code> virman (symmetric <code>TRY ↔ FX</code>, directional round-trips, <code>646</code>/<code>656</code> flags), POS/AKPOS, <code>icra</code> (<code>369.*</code>), guarantee letters, loans, deposits, taxes/SGK, payroll, fees, and local overrides.</div>
+          <span class="badge b-ok">rule · 0 LLM</span>
+        </div>
+        <div class="step">
+          <div class="step-num">3</div>
+          <div class="step-name">Memory &amp; Chart</div>
+          <div class="step-desc">Workspace <code>MemoryStore</code> (token-cached fuzzy match, SHA-256 provenance) + active leaf-only chart matching (<code>120/320/131/331/431/159/...</code>) with lead-token verification.</div>
+          <span class="badge b-ok">memory · 0 LLM</span>
+        </div>
+        <div class="step">
+          <div class="step-num">4</div>
+          <div class="step-name">Group-Sum Pass (Pass 3)</div>
+          <div class="step-desc">Matches same-day <code>N</code>-to-<code>1</code> FAST-limit split transfers across statements and booked ledger before falling back to AI or <code>999.99.999</code>.</div>
+          <span class="badge b-ok">split virman · 0 LLM</span>
+        </div>
+        <div class="step">
+          <div class="step-num">5</div>
+          <div class="step-name">Guarded Optional LLM</div>
+          <div class="step-desc">Masked prompt → Ollama (circuit breaker) → <code>llm_guards.py</code> hard rejection firewall → <code>_reject_self_account()</code>.</div>
+          <span class="badge b-purple">llm · guarded</span>
+        </div>
+        <div class="step">
+          <div class="step-num">6</div>
+          <div class="step-name">Safe Fallback</div>
+          <div class="step-desc">Assigns <code>999.99.999</code> with <code>review_required=True</code> (yellow row in <code>Inceleme_Raporu.xlsx</code>); never breaks <code>Borç == Alacak</code>.</div>
+          <span class="badge b-warn">unmatched</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="fanin">
+      <h2>5. Internal Dependency Fan-In &amp; DAG Health</h2>
+      <p class="section-sub"><strong>0 circular imports</strong> across all 32 modules. Fan-in concentrates cleanly on stable, low-layer leaf modules.</p>
+      <div class="fanin-grid">
+        <div class="bar-row"><span class="bar-label">models</span><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div><span class="bar-num">21</span></div>
+        <div class="bar-row"><span class="bar-label">tabular</span><div class="bar-track"><div class="bar-fill" style="width:86%"></div></div><span class="bar-num">18</span></div>
+        <div class="bar-row"><span class="bar-label">sanitizer</span><div class="bar-track"><div class="bar-fill" style="width:52%"></div></div><span class="bar-num">11</span></div>
+        <div class="bar-row"><span class="bar-label">chart</span><div class="bar-track"><div class="bar-fill" style="width:43%"></div></div><span class="bar-num">9</span></div>
+        <div class="bar-row"><span class="bar-label">normalization</span><div class="bar-track"><div class="bar-fill" style="width:43%"></div></div><span class="bar-num">9</span></div>
+        <div class="bar-row"><span class="bar-label">bank_registry</span><div class="bar-track"><div class="bar-fill" style="width:33%"></div></div><span class="bar-num">7</span></div>
+        <div class="bar-row"><span class="bar-label">luca_writer</span><div class="bar-track"><div class="bar-fill" style="width:29%"></div></div><span class="bar-num">6</span></div>
+        <div class="bar-row"><span class="bar-label">memory</span><div class="bar-track"><div class="bar-fill" style="width:29%"></div></div><span class="bar-num">6</span></div>
+        <div class="bar-row"><span class="bar-label">pdf_reader</span><div class="bar-track"><div class="bar-fill" style="width:29%"></div></div><span class="bar-num">6</span></div>
+        <div class="bar-row"><span class="bar-label">text_safety</span><div class="bar-track"><div class="bar-fill" style="width:24%"></div></div><span class="bar-num">5</span></div>
+        <div class="bar-row"><span class="bar-label">workspace</span><div class="bar-track"><div class="bar-fill" style="width:24%"></div></div><span class="bar-num">5</span></div>
+        <div class="bar-row"><span class="bar-label">assets</span><div class="bar-track"><div class="bar-fill" style="width:19%"></div></div><span class="bar-num">4</span></div>
+        <div class="bar-row"><span class="bar-label">journal_learner</span><div class="bar-track"><div class="bar-fill" style="width:19%"></div></div><span class="bar-num">4</span></div>
+        <div class="bar-row"><span class="bar-label">rules_engine</span><div class="bar-track"><div class="bar-fill" style="width:19%"></div></div><span class="bar-num">4</span></div>
+        <div class="bar-row"><span class="bar-label">safe_xml</span><div class="bar-track"><div class="bar-fill" style="width:19%"></div></div><span class="bar-num">4</span></div>
+      </div>
+    </section>
+
+    <section id="assessment">
+      <h2>6. Architect's Assessment: Strengths &amp; Trade-Offs</h2>
+      <p class="section-sub">Balanced view of design quality, operational boundaries, and minor follow-up opportunities.</p>
+      <div class="grid-2">
+        <div class="card">
+          <h4>Strengths</h4>
+          <ul>
+            <li><strong>Acyclic, readable modularity:</strong> 0 circular imports across 32 modules; high fan-in sits cleanly on stable leaves (<code>models</code>, <code>tabular</code>, <code>sanitizer</code>).</li>
+            <li><strong>Hard-enforced maintainability:</strong> <code>ruff</code> <code>C901 &lt;= 10</code> prevents monolithic control-flow accretion.</li>
+            <li><strong>Defensive posture:</strong> XXE-free/budgeted ZIP reading, formula escaping, atomic <code>0600</code> writes, isolated <code>.xls</code> conversion, HTTPS-only remote LLM with PII masking, and standalone read-only <code>verify</code>.</li>
+            <li><strong>Zero-binary testing:</strong> Pure-Python golden E2E builders test <code>auto → verify</code> completely offline across CSV, XLSX, multi-sheet AKPOS, and PDF.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>Trade-Offs / Watch Areas</h4>
+          <ul>
+            <li><strong>Hotspot module size:</strong> <code>pipeline.py</code> (1,023L), <code>cli.py</code> (1,004L), <code>accounting_rules.py</code> (881L), and <code>chart.py</code> (863L) stay clean under <code>C901 &lt;= 10</code>, though <code>pipeline.py</code> (15 deps) and <code>cli.py</code> (17 deps) concentrate orchestration coupling.</li>
+            <li><strong>Single-user concurrency:</strong> Atomic JSON state (<code>memory.json</code>, <code>accounts_cache.json</code>) is ideal for isolated <code>1 folder = 1 company</code> SMMM workflows, not concurrent multi-writer server workloads.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span><strong>bank2luca</strong> Technical Architecture Briefing · v0.6.10</span>
+      <span><a href="index.html">Product Page</a> · MIT License · <a href="https://github.com/taragay-mk/bank2luca" target="_blank" rel="noopener">github.com/taragay-mk/bank2luca</a></span>
+    </footer>
+
+  </main>
+</body>
+</html>
