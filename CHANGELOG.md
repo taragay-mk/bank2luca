@@ -2,6 +2,17 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.7] - 2026-12-28
+
+### Added
+- `luca_verifier.py`, `cli.py`, `cli_render.py`: Add read-only `bank2luca verify [files...]` subcommand (defaulting to `output/*_luca*.xlsx`) validating 14-column (`A:N`) headers, `<= 400` data rows per sheet, exact `Decimal` per-voucher `Borç == Alacak` balance across all sheets, single unique `Evrak No` per voucher, `Fiş Tarihi == Evrak Tarihi`, non-empty `Hesap Kodu` (warning on `999.99.999`), `Belge Türü == "MF"`, unescaped formula prefixes (via `read_xlsx_all_sheets(..., data_only=False)`), and `is_edefter_safe` text checks.
+
+### Fixed
+- `pdf_reader.py`: Restrict `_detect_pdf_currency()`'s amount-suffix fallback to header lines before the transaction table so a single FX mention in a page-1 transaction description cannot reclassify a `TRY` PDF statement.
+- `virman_index.py`, `pipeline.py`: Track leg `direction` in `IntraCompanyTransferRegistry.check_and_register()` so same-day round-trip `A → B` and `B → A` transfers of identical amount are not falsely suppressed as duplicates.
+- `pipeline.py`, `cli.py`: Disambiguate colliding output workbook names across multi-subfolder runs via `reserved_output_paths` so statements sharing a filename stem do not overwrite each other.
+- `cli_render.py`: Clamp per-row `det_count` at `0` in `_render_overall_summary()` so `Det.%` can never display a negative percentage.
+
 ## [0.6.6] - 2026-12-28
 
 ### Fixed

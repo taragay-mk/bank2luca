@@ -209,7 +209,7 @@ class IntraCompanyTransferRegistry:
     """Çoklu ekstre çalışmasında `102 ↔ 102` mükerrer virman/döviz takibi yapar."""
 
     def __init__(self) -> None:
-        self._records: list[tuple[date, str, str, Decimal, str, str]] = []
+        self._records: list[tuple[date, str, str, Decimal, str, str, str | None]] = []
 
     def find_opposite_102(
         self,
@@ -223,7 +223,7 @@ class IntraCompanyTransferRegistry:
             return None
         amount_q = quantize_money(abs(tl_amount))
         matches: set[str] = set()
-        for rec_date, rec_a, rec_b, rec_amt, _rec_file, rec_bank in self._records:
+        for rec_date, rec_a, rec_b, rec_amt, _rec_file, rec_bank, _rec_dir in self._records:
             if rec_bank == bank_code or bank_code not in (rec_a, rec_b):
                 continue
             if abs((txn_date - rec_date).days) > VIRMAN_DAY_TOLERANCE:
@@ -240,6 +240,7 @@ class IntraCompanyTransferRegistry:
         counter_code: str,
         tl_amount: Decimal | None,
         source_file: str,
+        direction: Literal["in", "out"] | None = None,
     ) -> tuple[str, str] | None:
         """Eşleşen ters bacak daha önce kaydedildiyse `(orig_file, orig_bank)` döndürür."""
         if not bank_code.startswith("102") or not counter_code.startswith("102"):
@@ -248,14 +249,18 @@ class IntraCompanyTransferRegistry:
             return None
         pair = (min(bank_code, counter_code), max(bank_code, counter_code))
         amount_q = quantize_money(abs(tl_amount))
-        for rec_date, rec_a, rec_b, rec_amt, rec_file, rec_bank in self._records:
+        for rec_date, rec_a, rec_b, rec_amt, rec_file, rec_bank, rec_dir in self._records:
             if (rec_a, rec_b) != pair or rec_bank == bank_code:
+                continue
+            if direction is not None and rec_dir is not None and rec_dir == direction:
                 continue
             if abs((txn_date - rec_date).days) > VIRMAN_DAY_TOLERANCE:
                 continue
             if abs(amount_q - rec_amt) <= FX_TL_TOLERANCE:
                 return rec_file, rec_bank
-        self._records.append((txn_date, pair[0], pair[1], amount_q, source_file, bank_code))
+        self._records.append(
+            (txn_date, pair[0], pair[1], amount_q, source_file, bank_code, direction)
+        )
         return None
 
 

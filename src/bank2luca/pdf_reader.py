@@ -172,6 +172,18 @@ def _extract_currency_tokens_from_amounts(text: str) -> set[str]:
     return found
 
 
+def _header_lines_before_table(text: str) -> str:
+    kept: list[str] = []
+    for line in (text or "").splitlines():
+        folded = fold_turkish(line)
+        if not folded:
+            continue
+        if "tarih" in folded and any(tok in folded for tok in ("bakiye", "tutar", "aciklama")):
+            break
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def _detect_pdf_currency(text: str) -> tuple[str, bool]:
     label_hits: set[str] = set()
     for match in _HEADER_CURRENCY_LABEL_RE.finditer(text or ""):
@@ -183,7 +195,8 @@ def _detect_pdf_currency(text: str) -> tuple[str, bool]:
     if len(label_hits) > 1:
         return "TRY", False
 
-    amount_hits = _extract_currency_tokens_from_amounts(text)
+    header_only = _header_lines_before_table(text)
+    amount_hits = _extract_currency_tokens_from_amounts(header_only)
     if len(amount_hits) == 1:
         return next(iter(amount_hits)), True
     return "TRY", False

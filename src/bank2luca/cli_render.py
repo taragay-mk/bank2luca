@@ -145,7 +145,7 @@ def _render_overall_summary(results: list[PipelineResult], *, dry_run: bool) -> 
     all_balanced = True
     for r in active:
         active_rows = max(0, r.row_count - r.skipped_booked_count - r.skipped_reversal_count)
-        det_count = active_rows - r.llm_used - r.unmatched_count
+        det_count = max(0, active_rows - r.llm_used - r.unmatched_count)
         det_pct = (det_count / active_rows * 100.0) if active_rows else 100.0
         if not r.voucher_balance_ok:
             all_balanced = False
@@ -230,3 +230,23 @@ def _render_new_102_mappings(newly_learned: list[tuple[str, str, str]]) -> None:
     for fname, code, name in newly_learned:
         label = f"{code} - {name}" if name else code
         console.print(f"  {fname} -> {label}")
+
+
+def _render_verification_report(report) -> None:
+    status = "[green]GEÇTİ[/green]" if report.ok else "[red]HATALI[/red]"
+    table = Table(title=f"Luca Doğrulama — {report.path.name} ({status})")
+    table.add_column("Metrik", style="cyan")
+    table.add_column("Değer", style="white")
+    table.add_row("Sayfa Sayısı", str(report.sheet_count))
+    table.add_row("Satır Sayısı", str(report.row_count))
+    table.add_row("Fiş Sayısı", str(report.voucher_count))
+    table.add_row("Toplam Borç", f"{format_turkish_decimal(report.total_debit)} TL")
+    table.add_row("Toplam Alacak", f"{format_turkish_decimal(report.total_credit)} TL")
+    table.add_row("Hata / Uyarı", f"{len(report.errors)} / {len(report.warnings)}")
+    console.print(table)
+    for err in report.errors:
+        console.print(f"[red]Hata:[/red] {err}")
+    for warn in report.warnings[:20]:
+        console.print(f"[yellow]Uyarı:[/yellow] {warn}")
+    if len(report.warnings) > 20:
+        console.print(f"[yellow]Uyarı:[/yellow] ... ve {len(report.warnings) - 20} uyarı daha.")

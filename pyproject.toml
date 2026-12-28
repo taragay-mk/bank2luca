@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bank2luca"
-version = "0.6.6"
+version = "0.6.7"
 description = "Convert Turkish bank statements into Luca MMP 14-column accounting vouchers with rules, memory, journal learning, and optional Ollama fallback."
 readme = "README.md"
 requires-python = ">=3.11"

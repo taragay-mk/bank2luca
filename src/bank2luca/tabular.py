@@ -282,7 +282,11 @@ def read_xlsx_rows(path: Path, sheet_name: str | None = None) -> list[list[Any]]
             wb.close()
 
 
-def read_xlsx_all_sheets(path: Path) -> list[tuple[str, list[list[Any]]]]:
+def read_xlsx_all_sheets(
+    path: Path,
+    *,
+    data_only: bool = True,
+) -> list[tuple[str, list[list[Any]]]]:
     """XLSX dosyasındaki tüm sayfaları `(sheet_name, rows)` listesi olarak okur."""
     with warnings.catch_warnings():
         warnings.filterwarnings(
@@ -290,7 +294,7 @@ def read_xlsx_all_sheets(path: Path) -> list[tuple[str, list[list[Any]]]]:
             message="Workbook contains no default style.*",
             category=UserWarning,
         )
-        wb = load_workbook(filename=path, read_only=True, data_only=True)
+        wb = load_workbook(filename=path, read_only=True, data_only=data_only)
         try:
             sheets: list[tuple[str, list[list[Any]]]] = []
             for name in wb.sheetnames:

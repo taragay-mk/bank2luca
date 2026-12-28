@@ -36,6 +36,7 @@ from bank2luca.cli_render import (
     _render_new_102_mappings,
     _render_overall_summary,
     _render_result,
+    _render_verification_report,
     console,
 )
 from bank2luca.company_identity import (
@@ -50,6 +51,8 @@ from bank2luca.llm_client import (
     OllamaConfig,
     ensure_ollama_ready,
 )
+from bank2luca.luca_verifier import verify_luca_workbook
+from bank2luca.luca_writer import MAX_ROWS_PER_SHEET
 from bank2luca.memory import MemoryStore
 from bank2luca.models import PipelineResult
 from bank2luca.pdf_reader import (
@@ -279,6 +282,7 @@ def _run_single_auto_statement(
     cross_statement_index: CrossStatementIndex | None = None,
     preloaded_rows: list | None = None,
     preloaded_warnings: tuple[str, ...] = (),
+    reserved_output_paths: set[Path] | None = None,
 ) -> PipelineResult:
     """PWD otomatik akışında tek bir banka ekstresini algılayıp işler."""
     profile_name = profile_override or detect_statement_profile(statement_path)
@@ -312,6 +316,7 @@ def _run_single_auto_statement(
         cross_statement_index=cross_statement_index,
         preloaded_rows=preloaded_rows,
         preloaded_warnings=preloaded_warnings,
+        reserved_output_paths=reserved_output_paths,
     )
 
 
@@ -503,6 +508,7 @@ def _process_auto_statements(
 ) -> tuple[list[PipelineResult], list[tuple[str, str, str]]]:
     newly_learned: list[tuple[str, str, str]] = []
     results: list[PipelineResult] = []
+    reserved_output_paths: set[Path] = set()
     for statement in active_statements:
         cached_rows, cached_warnings = parsed_cache.get(statement, (None, ()))
         try:
@@ -526,6 +532,7 @@ def _process_auto_statements(
                 cross_statement_index=cross_index,
                 preloaded_rows=cached_rows,
                 preloaded_warnings=cached_warnings,
+                reserved_output_paths=reserved_output_paths,
             )
         except PdfBalanceValidationError as exc:
             console.print(f"[red]PDF Bakiye Hatası ({statement.name}):[/red] {exc}")
@@ -779,6 +786,30 @@ def _cmd_import(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_verify(args: argparse.Namespace) -> int:
+    targets = [Path(p) for p in args.files]
+    if not targets:
+        workspace = WorkspacePaths.from_root(Path.cwd())
+        if workspace.output_dir.is_dir():
+            targets = [
+                p
+                for p in sorted(workspace.output_dir.glob("*_luca*.xlsx"))
+                if p.is_file() and not p.name.startswith("~$")
+            ]
+    if not targets:
+        console.print("[yellow]Doğrulanacak Luca fiş XLSX dosyası bulunamadı.[/yellow]")
+        return 1
+
+    all_ok = True
+    max_rows = int(args.max_rows)
+    for target in targets:
+        report = verify_luca_workbook(target, max_rows_per_sheet=max_rows)
+        _render_verification_report(report)
+        if not report.ok:
+            all_ok = False
+    return 0 if all_ok else 1
+
+
 def _add_common_run_flags(parser: argparse.ArgumentParser) -> None:
     """Üst seviye ve `run` alt komutunda paylaşılan ortak bayrakları ekler."""
     parser.add_argument(
@@ -867,6 +898,22 @@ def build_parser() -> argparse.ArgumentParser:
     imp_p = sub.add_parser("import", help="Hafıza JSON dosyasını içe aktar ve birleştir")
     imp_p.add_argument("input", help="Kaynak JSON yolu")
 
+    ver_p = sub.add_parser(
+        "verify",
+        help="Luca MMP 14 sütunlu (A:N) fiş XLSX çıktılarını salt-okunur doğrula",
+    )
+    ver_p.add_argument(
+        "files",
+        nargs="*",
+        help="Doğrulanacak Luca XLSX yolları (boşsa output/*_luca*.xlsx taranır)",
+    )
+    ver_p.add_argument(
+        "--max-rows",
+        type=int,
+        default=MAX_ROWS_PER_SHEET,
+        help="Sayfa başına maksimum veri satırı (varsayılan: 400)",
+    )
+
     return parser
 
 
@@ -881,6 +928,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "profile-init": _cmd_profile_init,
         "export": _cmd_export,
         "import": _cmd_import,
+        "verify": _cmd_verify,
     }
     handler = handlers[args.command]
     try:

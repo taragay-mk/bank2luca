@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -588,6 +589,7 @@ def _filter_duplicate_virmans(
                 counter_code=decision.account_code,
                 tl_amount=tl_val,
                 source_file=statement_name,
+                direction=row.direction,
             )
         if dup is not None:
             orig_file, orig_bank = dup
@@ -677,15 +679,37 @@ def _partition_booked_rows(
     return pending, booked_decisions
 
 
+_UNSAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9çğıöşüÇĞİÖŞÜ_-]+")
+
+
 def _build_output_paths(
     output_dir: Path,
     statement_path: Path,
     run_date: date,
+    *,
+    bank_account_code: str = "",
+    reserved_paths: set[Path] | None = None,
 ) -> tuple[Path, Path]:
     stem = statement_path.stem
     stamp = run_date.strftime("%Y%m%d")
     luca_path = output_dir / f"{stamp}_{stem}_luca_fis.xlsx"
     review_path = output_dir / f"{stamp}_{stem}_inceleme_raporu.xlsx"
+    has_collision = reserved_paths is not None and (
+        luca_path in reserved_paths or review_path in reserved_paths
+    )
+    if has_collision and reserved_paths is not None:
+        slug = _UNSAFE_SLUG_RE.sub("_", bank_account_code.strip()).strip("_") or "alt"
+        candidate_luca = output_dir / f"{stamp}_{stem}_{slug}_luca_fis.xlsx"
+        candidate_review = output_dir / f"{stamp}_{stem}_{slug}_inceleme_raporu.xlsx"
+        counter = 2
+        while candidate_luca in reserved_paths or candidate_review in reserved_paths:
+            candidate_luca = output_dir / f"{stamp}_{stem}_{slug}_{counter}_luca_fis.xlsx"
+            candidate_review = output_dir / f"{stamp}_{stem}_{slug}_{counter}_inceleme_raporu.xlsx"
+            counter += 1
+        luca_path, review_path = candidate_luca, candidate_review
+    if reserved_paths is not None:
+        reserved_paths.add(luca_path)
+        reserved_paths.add(review_path)
     return luca_path, review_path
 
 
@@ -783,6 +807,7 @@ def run_statement_pipeline(
     preloaded_rows: list[StatementRow] | None = None,
     preloaded_warnings: Sequence[str] = (),
     chart: ChartOfAccounts | None = None,
+    reserved_output_paths: set[Path] | None = None,
 ) -> PipelineResult:
     """Tek ekstreyi işler; `dry_run=True` iken diske hiçbir dosya yazmaz."""
     start_ts = time.perf_counter()
@@ -795,7 +820,13 @@ def run_statement_pipeline(
         workspace.ensure_dirs()
         out_dir.mkdir(parents=True, exist_ok=True)
     active_memory = memory if memory is not None else MemoryStore.load(workspace.memory_path)
-    luca_path, review_path = _build_output_paths(out_dir, statement_path, date.today())
+    luca_path, review_path = _build_output_paths(
+        out_dir,
+        statement_path,
+        date.today(),
+        bank_account_code=clean_bank_code,
+        reserved_paths=reserved_output_paths,
+    )
 
     if (
         not force

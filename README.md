@@ -55,6 +55,10 @@ uv run bank2luca profile-init ozel_banka --base standard -b 102.XX.XXX
 # Hafızayı dışa / içe aktar (birleştir)
 uv run bank2luca export hafiza_yedek.json
 uv run bank2luca import hafiza_yedek.json
+
+# Luca'ya aktarmadan önce fiş XLSX çıktılarını salt-okunur doğrula (boşsa output/*_luca*.xlsx)
+uv run bank2luca verify
+uv run bank2luca verify output/20261228_ekstre_luca_fis.xlsx --max-rows 400
 ```
 
 ### Başlıca CLI Bayrakları
@@ -125,6 +129,7 @@ Her şirket için ayrı bir çalışma klasörü (`PWD`) kullanın; `data/memory
 | `llm_client.py` | Ollama `/api/tags` keşfi, `think: false`, token telemetrisi ve circuit-breaker |
 | `llm_guards.py` | Post-LLM deterministik güvenlik filtreleri (ana hesap, çapraz banka, sıkı cari eşleşme) |
 | `luca_writer.py` | 14 sütun (A:N) `MF` fiş yazıcı (400 satır sınırı, döviz/AKPOS) ve `Inceleme_Raporu` |
+| `luca_verifier.py` | Üretilen Luca 14 sütunlu (A:N) fiş XLSX dosyalarını salt-okunur doğrular (`verify`) |
 | `workspace.py` | Çalışma dizini yolları ve profil yönetimi |
 | `pipeline.py` | İki turlu çapraz virman, ters işlem/iade çiftleri, post-LLM güvenlik ve kalite alarmı |
 | `cli_render.py` | Rich tablo, özet, keşif, kalite alarmı ve yeni `102` eşleştirme çıktı yardımcıları |
