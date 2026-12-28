@@ -37,6 +37,7 @@ from bank2luca.rules_engine import (
     RulesEngine,
     extract_akpos_ks_amount,
     is_akpos_row,
+    load_effective_virman_tags,
     match_generic_accounting_rule,
     match_self_company_virman,
     resolve_akpos_accounts,
@@ -268,6 +269,7 @@ def _classify_row(
     bank_account_code: str = "",
     own_company_name: str = "",
     opposite_102_code: str | None = None,
+    local_virman_tags: Sequence[str] = (),
 ) -> MatchDecision:
     self_virman = match_self_company_virman(
         row,
@@ -275,6 +277,7 @@ def _classify_row(
         own_company_name=own_company_name,
         bank_account_code=bank_account_code,
         opposite_102_code=opposite_102_code,
+        local_virman_tags=local_virman_tags,
     )
     if self_virman is not None:
         return _apply_fx_decision_rules(row, self_virman, chart, tcmb_info=tcmb_info)
@@ -474,6 +477,7 @@ def _classify_statement_rows(
     virman_registry: IntraCompanyTransferRegistry | None = None,
     booked_ledger: BookedLedgerIndex | None = None,
     cross_statement_index: CrossStatementIndex | None = None,
+    local_virman_tags: Sequence[str] = (),
 ) -> list[tuple[StatementRow, MatchDecision]]:
     decisions: list[tuple[StatementRow, MatchDecision]] = []
     total_rows = len(rows)
@@ -503,6 +507,7 @@ def _classify_statement_rows(
                 bank_account_code=bank_account_code,
                 own_company_name=own_company_name,
                 opposite_102_code=opposite_102,
+                local_virman_tags=local_virman_tags,
             )
             decisions.append((row, dec))
     # 2) FAST limiti parçalı transferler: grup toplamını 0 LLM ile çöz
@@ -809,6 +814,7 @@ def run_statement_pipeline(
     if llm_client is not None:
         llm_client.reset_stats()
     rules_engine = RulesEngine.from_workspace(workspace.local_rules_path)
+    local_virman_tags = load_effective_virman_tags(workspace.local_rules_path)
     decisions = _classify_statement_rows(
         pending_rows,
         rules_engine,
@@ -823,6 +829,7 @@ def run_statement_pipeline(
         virman_registry=virman_registry,
         booked_ledger=booked_ledger,
         cross_statement_index=cross_statement_index,
+        local_virman_tags=local_virman_tags,
     )
     if llm_client is not None and llm_client.warning:
         warnings.append(llm_client.warning)

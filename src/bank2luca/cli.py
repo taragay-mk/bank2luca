@@ -543,12 +543,12 @@ def _cmd_auto(args: argparse.Namespace) -> int:
     tcmb_client = _build_tcmb_client(args, workspace, dry_run=dry_run)
     include_booked = bool(getattr(args, "include_booked", False))
     booked_ledger = (
-        None
-        if include_booked
-        else BookedLedgerIndex.from_files(
+        BookedLedgerIndex.from_files(
             journal_files=discovered.journal_files,
             muavin_files=discovered.muavins,
         )
+        if (discovered.journal_files or discovered.muavins)
+        else None
     )
     virman_registry = IntraCompanyTransferRegistry()
     force_flag = bool(getattr(args, "force", False))
@@ -628,12 +628,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
     tcmb_client = _build_tcmb_client(args, workspace, dry_run=dry_run)
     include_booked = bool(getattr(args, "include_booked", False))
     booked_ledger = (
-        None
-        if include_booked
-        else BookedLedgerIndex.from_files(
+        BookedLedgerIndex.from_files(
             journal_files=discovered.journal_files,
             muavin_files=discovered.muavins,
         )
+        if (discovered.journal_files or discovered.muavins)
+        else None
     )
     cross_index = build_cross_statement_index(
         (),
