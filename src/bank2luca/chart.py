@@ -316,12 +316,17 @@ class ChartOfAccounts:
         if not desc_tokens:
             return None
         last_desc_tok = ordered_tokens[-1] if ordered_tokens else ""
+        folded_raw = fold_turkish(text)
+        is_bill_payment = any(
+            kw in folded_raw for kw in ("fatura tahsilat", "fatura odeme", "fatura bedel")
+        )
         target_curr = (preferred_currency or "TRY").upper().strip() or "TRY"
         scored = self._score_counterpart_candidates(
             desc_tokens,
             direction,
             target_curr,
             last_desc_tok=last_desc_tok,
+            is_bill_payment=is_bill_payment,
         )
         if not scored:
             return None
@@ -347,7 +352,11 @@ class ChartOfAccounts:
         target_curr: str,
         *,
         last_desc_tok: str = "",
+        is_bill_payment: bool = False,
     ) -> list[tuple[int, AccountInfo, int, int]]:
+        utility_words = frozenset(
+            {"iletisim", "telekom", "enerji", "elektrik", "dogalgaz", "dagitim"}
+        )
         scored: list[tuple[int, AccountInfo, int, int]] = []
         for acc in self.leaf_accounts():
             if not acc.code.startswith(COUNTERPART_PREFIXES):
@@ -367,7 +376,7 @@ class ChartOfAccounts:
             lead_two_match = (
                 len(acc_ordered) >= 2 and acc_ordered[0] in hits and acc_ordered[1] in hits
             )
-            # Güvenli eşik: tam eşleşme, %75 kısmi veya marka kökü + >=3 token + >=%50 eşleşme.
+            # Güvenli eşik: tam eşleşme, %75 kısmi, marka kökü veya fatura tahsilatı kurumu.
             full_match = hit_count == needed and (needed >= 2 or len(next(iter(hits))) >= 6)
             high_partial = needed >= 3 and hit_count >= 2 and (hit_count / needed) >= 0.75
             lead_brand_match = (
@@ -377,13 +386,20 @@ class ChartOfAccounts:
                 and hit_count >= 3
                 and (hit_count / needed) >= 0.50
             )
-            if not (full_match or high_partial or lead_brand_match):
+            bill_brand_match = (
+                is_bill_payment
+                and len(lead_tok) >= 6
+                and lead_tok in hits
+                and bool(acc_tokens & utility_words)
+            )
+            if not (full_match or high_partial or lead_brand_match or bill_brand_match):
                 continue
             score = (
                 len(hits) * 25
                 + prefix_hit * 15
                 + (20 if full_match else 0)
                 + (15 if lead_tok in hits else 0)
+                + (15 if bill_brand_match else 0)
             )
             if (direction == "in" and acc.code.startswith("120")) or (
                 direction == "out" and acc.code.startswith("320")

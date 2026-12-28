@@ -20,6 +20,7 @@ from bank2luca.pipeline import (
     run_statement_pipeline,
 )
 from bank2luca.rules_engine import RulesEngine, match_generic_accounting_rule
+from bank2luca.virman_index import CrossStatementIndex
 from bank2luca.workspace import WorkspacePaths, load_profile
 
 
@@ -379,3 +380,152 @@ def test_own_company_iban_suffix_and_explicit_phrases_resolve_virman() -> None:
         row_bank, chart, own_company_name=own, bank_account_code="102.01.0001"
     )
     assert d2 is not None and d2.account_code == "102.02.0001"
+
+
+def test_proven_cross_index_or_own_iban_ignores_noisy_counterparty() -> None:
+    """Kanıtlı karşı `102.*` veya kendi IBAN'ı gürültülü counterparty yüzünden engellenmez."""
+    from bank2luca.rules_engine import match_self_company_virman
+
+    own = "ORNEK HOLDING DEMIR A.S."
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="102.01.0001", name="Alternatifbank TRY 112233", currency="TRY"),
+            AccountInfo(code="102.01.0002", name="Alternatifbank TRY 445566", currency="TRY"),
+            AccountInfo(code="102.02.0001", name="Anadolubank TRY 778899", currency="TRY"),
+        ]
+    )
+
+    # (a) Karşı 102.* çapraz indeksten kanıtlıyken gürültülü counterparty (ör. şube/dosya etiketi)
+    #     eşleşmeyi bozmaz.
+    row_cross = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 6, 26),
+        description="PARA ISTEME VIRMAN DOSYA 2026/1234",
+        amount=Decimal("28000.00"),
+        direction="in",
+        currency="TRY",
+        counterparty="GURULTULU SUBE ETIKETI",
+    )
+    d_cross = match_self_company_virman(
+        row_cross,
+        chart,
+        own_company_name=own,
+        bank_account_code="102.01.0001",
+        opposite_102_code="102.01.0002",
+    )
+    assert d_cross is not None and d_cross.account_code == "102.01.0002"
+
+    # (b1) Her iki IBAN da kendi 102.* hesaplarımızsa gürültülü counterparty engellemez.
+    row_own_iban = StatementRow(
+        row_index=2,
+        txn_date=date(2026, 9, 22),
+        description=(
+            "VIRMAN TR00 0012 4000 0000 0000 4455 66 hesabından "
+            "TR00 0012 4000 0000 0000 1122 33 hesabına"
+        ),
+        amount=Decimal("-95000.00"),
+        direction="out",
+        currency="TRY",
+        counterparty="ALTERNATIFBANK SUBE MERKEZ",
+    )
+    d_iban = match_self_company_virman(
+        row_own_iban,
+        chart,
+        own_company_name=own,
+        bank_account_code="102.01.0001",
+    )
+    assert d_iban is not None and d_iban.account_code == "102.01.0002"
+
+    # Ancak 3. parti IBAN varsa veya hariç tutma sinyali varsa (ör. MAAŞ) asla virman olmaz.
+    row_third_party = StatementRow(
+        row_index=3,
+        txn_date=date(2026, 9, 22),
+        description="VIRMAN TR00 0099 0000 0000 9999 8888 77 hesabına",
+        amount=Decimal("-1000.00"),
+        direction="out",
+        currency="TRY",
+        counterparty="DENEME TICARET",
+    )
+    assert (
+        match_self_company_virman(
+            row_third_party,
+            chart,
+            own_company_name=own,
+            bank_account_code="102.01.0001",
+            opposite_102_code="102.02.0001",
+        )
+        is None
+    )
+
+    row_salary = StatementRow(
+        row_index=4,
+        txn_date=date(2026, 9, 22),
+        description="MAAS ODEMESI",
+        amount=Decimal("-28000.00"),
+        direction="out",
+        currency="TRY",
+        counterparty="DENEME PERSONEL",
+    )
+    assert (
+        match_self_company_virman(
+            row_salary,
+            chart,
+            own_company_name=own,
+            bank_account_code="102.01.0001",
+            opposite_102_code="102.01.0002",
+        )
+        is None
+    )
+
+
+def test_cross_index_fx_row_matches_booked_try_ledger_within_3_percent() -> None:
+    """e-Defter/Yevmiye TRY kaydı ile dövizli ekstre %3 kur farkına kadar eşleşir."""
+    from bank2luca.booked_ledger import BookedEntry
+
+    index = CrossStatementIndex()
+    index.add_booked_entries(
+        [
+            BookedEntry(
+                account_code="102.08.1001",
+                entry_date=date(2026, 9, 23),
+                direction="out",
+                amount_tl=Decimal("456547.02"),
+                source_file="demo-edefter.zip",
+                entry_no="1001",
+            )
+        ]
+    )
+    fx_row = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 9, 23),
+        description="SWIFT GELEN",
+        amount=Decimal("9351.62"),
+        direction="in",
+        currency="USD",
+        exchange_rate=Decimal("48.7323"),  # 455.725,95 TL (%0.18 fark)
+    )
+    hit = index.find_counter_leg("102.06.1002", fx_row)
+    assert hit is not None and hit.bank_code == "102.08.1001"
+
+    # %3'ün üzerindeki fark (%5) eşleşmemeli
+    fx_far = StatementRow(
+        row_index=2,
+        txn_date=date(2026, 9, 23),
+        description="SWIFT GELEN",
+        amount=Decimal("9351.62"),
+        direction="in",
+        currency="USD",
+        exchange_rate=Decimal("46.0000"),  # ~430.174 TL (~%5.8 fark)
+    )
+    assert index.find_counter_leg("102.06.1002", fx_far) is None
+
+    # TRY↔TRY eşleşmede esneklik uygulanmaz (0,05 TL üstü reddedilir)
+    try_row = StatementRow(
+        row_index=3,
+        txn_date=date(2026, 9, 23),
+        description="TRY transfer",
+        amount=Decimal("455725.95"),
+        direction="in",
+        currency="TRY",
+    )
+    assert index.find_counter_leg("102.06.0001", try_row) is None

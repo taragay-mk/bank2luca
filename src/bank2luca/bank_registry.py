@@ -31,8 +31,10 @@ _OVERLAP_GUARD_KEYS = MappingProxyType(
     }
 )
 _INTERMEDIARY_EXTRA_PATTERNS: tuple[str, ...] = (
-    r"t\.?\s*c\.?\s*ziraat\s+bankas[ıi](?:\s*a\.?[şs]\.?)?",
-    r"t\.?\s*o\.?\s*m\.?\s*kat[ıi]l[ıi]m(?:\s+bankas[ıi])?(?:\s*a\.?[şs]\.?)?",
+    r"t[üu]rk[iıİI]ye\s+cumhur[iıİI]yet[iıİI]\s+z[iıİI]raat\s+bankas[ıiİI](?:\s*a\.?[şsŞS]\.?)?",
+    r"t\.?\s*c\.?\s*z[iıİI]raat\s+bankas[ıiİI](?:\s*a\.?[şsŞS]\.?)?",
+    r"t[üu]rk[iıİI]ye\s+cumhur[iıİI]yet[iıİI]",
+    r"t\.?\s*o\.?\s*m\.?\s*kat[ıiİI]l[ıiİI]m(?:\s+bankas[ıiİI])?(?:\s*a\.?[şsŞS]\.?)?",
     r"enpara\.com",
 )
 

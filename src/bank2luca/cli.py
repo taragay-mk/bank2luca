@@ -524,10 +524,16 @@ def _ingest_journals_for_auto(
     discovered: DiscoveredFiles,
     *,
     dry_run: bool,
+    own_company_name: str = "",
 ) -> MemoryStore:
     memory = MemoryStore.load(workspace.memory_path)
     for journal in discovered.journal_files:
-        info = learn_from_journal_file(journal, memory, force=False)
+        info = learn_from_journal_file(
+            journal,
+            memory,
+            force=False,
+            own_company_name=own_company_name,
+        )
         if not info["skipped"]:
             tag = "[yellow][DRY-RUN][/yellow] " if dry_run else ""
             console.print(
@@ -668,7 +674,12 @@ def _cmd_auto(args: argparse.Namespace) -> int:
         return 1
     chart_path, chart = _load_auto_chart(workspace, discovered, dry_run=dry_run)
 
-    memory = _ingest_journals_for_auto(workspace, discovered, dry_run=dry_run)
+    memory = _ingest_journals_for_auto(
+        workspace,
+        discovered,
+        dry_run=dry_run,
+        own_company_name=own_company_name,
+    )
     if not active_statements:
         console.print("[yellow]Çalışma dizininde işlenecek banka ekstresi bulunamadı.[/yellow]")
         if dry_run:

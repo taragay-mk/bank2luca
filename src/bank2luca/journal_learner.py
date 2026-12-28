@@ -336,6 +336,8 @@ def learn_from_entries(
     entries: list[JournalEntry],
     memory: MemoryStore,
     bank_prefix: str = "102",
+    *,
+    own_company_name: str = "",
 ) -> int:
     """Banka (`102*`) kayıtlarının karşı hesaplarını `MemoryStore` içine öğrenir."""
     learned = 0
@@ -352,6 +354,7 @@ def learn_from_entries(
             account_code=counterpart,
             direction=direction,
             source=entry.source,
+            own_company_name=own_company_name,
         ):
             learned += 1
     return learned
@@ -362,6 +365,8 @@ def learn_from_journal_file(
     memory: MemoryStore,
     bank_prefix: str = "102",
     force: bool = False,
+    *,
+    own_company_name: str = "",
 ) -> dict[str, Any]:
     """e-Defter XML/ZIP veya Luca Yevmiye XLSX dosyasından hafızaya öğrenim yapar."""
     suffix = path.suffix.lower()
@@ -387,7 +392,12 @@ def learn_from_journal_file(
         }
 
     entries = parser(path)
-    learned = learn_from_entries(entries, memory, bank_prefix=bank_prefix)
+    learned = learn_from_entries(
+        entries,
+        memory,
+        bank_prefix=bank_prefix,
+        own_company_name=own_company_name,
+    )
     memory.mark_file_ingested(
         path=path,
         kind=kind,

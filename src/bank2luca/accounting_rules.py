@@ -114,7 +114,16 @@ POS_COLLECTION_KEYWORDS = (
 )
 
 
-INTEREST_INCOME_KEYWORDS = ("faiz", "temdit", "vadeli", "repo", "nemalandirma", "getiri")
+INTEREST_INCOME_KEYWORDS = ("faiz", "temdit", "vadeli", "nemalandirma", "getiri")
+_INTEREST_REPO_RE = re.compile(r"\brepo\b")
+
+
+def _matches_interest_income_text(folded: str) -> bool:
+    if any(kw in folded for kw in INTEREST_INCOME_KEYWORDS):
+        return True
+    if "antrepo" in folded:
+        return False
+    return _INTEREST_REPO_RE.search(folded) is not None
 
 
 WITHHOLDING_KEYWORDS = ("stopaj", "gv stopaj", "gelir vergisi", "fon kesintisi", "vergi")
@@ -194,7 +203,12 @@ def match_generic_accounting_rule(
         return td_dec
 
     # 5c: Maskeli kredi kartı ödemeleri -> açık 309.* / 329.* / 300.* / 336.*
-    card_dec = _match_masked_card_payment(row, raw_text, chart)
+    card_dec = _match_masked_card_payment(
+        row,
+        raw_text,
+        chart,
+        bank_account_code=bank_account_code,
+    )
     if card_dec is not None:
         return card_dec
 
@@ -202,6 +216,16 @@ def match_generic_accounting_rule(
     loan_dec = _match_loan_by_number(row, raw_text, folded, chart)
     if loan_dec is not None:
         return loan_dec
+
+    # Personel icra kesintisi ödemesi -> 369.* (vergi dairesi kuralından ÖNCE)
+    icra_dec = _match_payroll_icra_369(row, folded, chart)
+    if icra_dec is not None:
+        return icra_dec
+
+    # Bakanlık yetki belgesi / harç tahsilatı -> açık 770.* (vergi resim harçlar)
+    permit_dec = _match_permit_fee_770(row, folded, chart)
+    if permit_dec is not None:
+        return permit_dec
 
     # 5b: Vadeli faiz geliri (642.*), stopaj (193.*), finansman faiz gideri (780.*)
     interest_dec = _match_interest_and_tax(
@@ -436,6 +460,8 @@ def _match_masked_card_payment(
     row: StatementRow,
     raw_text: str,
     chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
 ) -> MatchDecision | None:
     if row.direction != "out":
         return None
@@ -460,7 +486,9 @@ def _match_masked_card_payment(
             review_required=False,
             rule_id="masked_card_payment",
         )
-    bank_hints = find_bank_keys_in_text(raw_text)
+    bank_hints = find_bank_keys_in_text(raw_text) or (
+        chart.detect_account_bank_keys(bank_account_code) if bank_account_code else set()
+    )
     by_card_bank = [
         acc
         for acc in candidates
@@ -477,6 +505,22 @@ def _match_masked_card_payment(
             review_required=True,
             rule_id="masked_card_payment",
         )
+    if bank_hints:
+        by_309_bank = [
+            acc
+            for acc in chart.leaf_accounts("309")
+            if account_matches_bank_keys(f"{acc.code} {acc.name}", bank_hints)
+        ]
+        if len(by_309_bank) == 1:
+            return MatchDecision(
+                account_code=by_309_bank[0].code,
+                account_name=by_309_bank[0].name,
+                source="rule",
+                confidence=0.84,
+                reason=f"Kredi kartı ödemesi (bankanın tekil 309.* hesabı, {last4})",
+                review_required=True,
+                rule_id="masked_card_payment",
+            )
     return None
 
 
@@ -488,7 +532,7 @@ def _match_interest_and_tax(
     bank_account_code: str = "",
     memory: MemoryStore | None = None,
 ) -> MatchDecision | None:
-    if row.direction == "in" and any(kw in folded for kw in INTEREST_INCOME_KEYWORDS):
+    if row.direction == "in" and _matches_interest_income_text(folded):
         acc = pick_interest_income_642_account(
             chart,
             bank_account_code=bank_account_code,
@@ -653,3 +697,64 @@ def _match_pos_and_bank_fees(
                 rule_id="bank_fee_fallback",
             )
     return None
+
+
+_ICRA_CONTEXT_WORDS = ("odeme", "kesinti", "dosya", "daire", "maas", "personel")
+_PERMIT_FEE_CONTEXT_WORDS = ("bakanlig", "ulastirma", "tahsilat", "harc", "odeme")
+
+
+def _match_payroll_icra_369(
+    row: StatementRow,
+    folded: str,
+    chart: ChartOfAccounts,
+) -> MatchDecision | None:
+    if row.direction != "out" or "icra" not in folded:
+        return None
+    if not any(w in folded for w in _ICRA_CONTEXT_WORDS):
+        return None
+    acc = find_unique_leaf(chart, "369", lambda a: "icra" in fold_turkish(a.name))
+    if acc is None:
+        return None
+    return MatchDecision(
+        account_code=acc.code,
+        account_name=acc.name,
+        source="rule",
+        confidence=0.92,
+        reason="Personel icra kesintisi ödemesi (369)",
+        review_required=False,
+        rule_id="payroll_icra_369",
+    )
+
+
+def _match_permit_fee_770(
+    row: StatementRow,
+    folded: str,
+    chart: ChartOfAccounts,
+) -> MatchDecision | None:
+    if row.direction != "out" or "yetki belgesi" not in folded:
+        return None
+    if not any(w in folded for w in _PERMIT_FEE_CONTEXT_WORDS):
+        return None
+    acc = find_unique_leaf(
+        chart,
+        "770",
+        lambda a: (
+            not is_forbidden_personnel_770(a.name)
+            and all(w in fold_turkish(a.name) for w in ("vergi", "resim", "harc"))
+        ),
+    ) or find_unique_leaf(
+        chart,
+        "770",
+        lambda a: not is_forbidden_personnel_770(a.name) and "harc" in fold_turkish(a.name),
+    )
+    if acc is None:
+        return None
+    return MatchDecision(
+        account_code=acc.code,
+        account_name=acc.name,
+        source="rule",
+        confidence=0.90,
+        reason="Yetki belgesi / resmi harç ödemesi (770)",
+        review_required=False,
+        rule_id="permit_fee_770",
+    )

@@ -8,6 +8,8 @@ from bank2luca.bank_registry import (
     account_matches_bank_keys,
     find_bank_keys_in_text,
     lookup_bank_by_code,
+    lookup_bank_from_iban,
+    strip_intermediary_bank_names,
 )
 from bank2luca.chart import ChartOfAccounts, match_bank_by_iban
 from bank2luca.models import UNMATCHED_FALLBACK_CODE, AccountInfo, MatchDecision, StatementRow
@@ -15,6 +17,7 @@ from bank2luca.normalization import (
     extract_account_ref_suffixes,
     extract_core_company_tokens,
     extract_ibans,
+    strip_counterpart_noise,
 )
 from bank2luca.sanitizer import FX_DEAL_KEYWORD_RE, extract_fx_exchange_details
 from bank2luca.tabular import fold_turkish
@@ -26,6 +29,36 @@ GOND_BANK_CODE_RE = re.compile(
 
 
 DASHED_TCMB_CODE_RE = re.compile(r"-(\d{4})-\d{4,6}-")
+MASKED_CARD_VIRMAN_RE = re.compile(r"\b\d{4}\*{4,8}\d{4}\b")
+_VIRMAN_GENERIC_TOKENS = frozenset(
+    {
+        "virman",
+        "hesap",
+        "arasi",
+        "hesaplar",
+        "hesaplarim",
+        "arasinda",
+        "kendi",
+        "sirket",
+        "para",
+        "isteme",
+        "transfer",
+        "vadesiz",
+        "vadeli",
+        "doviz",
+        "try",
+        "tl",
+        "usd",
+        "eur",
+        "gbp",
+        "chf",
+        "nolu",
+        "numarali",
+        "sorgu",
+        "referans",
+        "no",
+    }
+)
 
 
 def extract_tcmb_bank_token(text: str) -> str | None:
@@ -92,7 +125,10 @@ def is_fx_deal_description(text: str) -> bool:
 
 
 def _has_virman_exclusion(text: str) -> bool:
-    folded = fold_turkish(text or "")
+    raw = text or ""
+    if MASKED_CARD_VIRMAN_RE.search(raw):
+        return True
+    folded = fold_turkish(raw)
     return any(kw in folded for kw in VIRMAN_EXCLUSION_KEYWORDS)
 
 
@@ -110,12 +146,40 @@ def _has_third_party_iban(
         return False
     open_102 = chart.leaf_accounts("102")
     for iban in ibans:
-        if match_bank_by_iban(iban, chart) is not None:
-            continue
-        if _pick_102_by_account_suffix(iban[-12:], open_102) is not None:
+        if _match_own_102_by_iban(iban, chart, open_102) is not None:
             continue
         return True
     return False
+
+
+def _match_own_102_by_iban(
+    iban: str,
+    chart: ChartOfAccounts,
+    open_102: list[AccountInfo],
+) -> AccountInfo | None:
+    """Tam IBAN'ı yalnızca aynı bankadaki açık `102.*` hesaplarıyla güvenli eşleştirir."""
+    direct = match_bank_by_iban(iban, chart)
+    if direct is not None:
+        return direct
+    iban_bank = lookup_bank_from_iban(iban)
+    if iban_bank is None:
+        return None
+    return _pick_102_by_account_suffix(
+        iban[-12:],
+        open_102,
+        bank_keys={iban_bank.key},
+        min_width=4,
+    )
+
+
+def _has_third_party_text_tokens(text: str, own_company_name: str) -> bool:
+    """Kendi unvan ve banka/dolgu temizliği sonrası yabancı firma/kişi kelimesi kaldı mı?"""
+    cleaned = strip_counterpart_noise(
+        strip_intermediary_bank_names(text),
+        own_company_name=own_company_name,
+    )
+    tokens = extract_core_company_tokens(cleaned) - _VIRMAN_GENERIC_TOKENS
+    return len(tokens) >= 2
 
 
 def is_self_company_virman_text(
@@ -144,7 +208,7 @@ def is_self_company_virman_text(
         cp_tokens = extract_core_company_tokens(counterparty)
         if cp_tokens and len(cp_tokens & own_tokens) / len(cp_tokens) < 0.75:
             return False
-    return True
+    return not _has_third_party_text_tokens(text, own_company_name)
 
 
 def _has_foreign_counterparty(counterparty: str, own_company_name: str) -> bool:
@@ -195,6 +259,7 @@ def _pick_102_by_account_suffix(
     open_102: list[AccountInfo],
     *,
     bank_keys: set[str] | None = None,
+    min_width: int = 3,
 ) -> AccountInfo | None:
     suffixes = extract_account_ref_suffixes(text)
     if not suffixes:
@@ -206,17 +271,16 @@ def _pick_102_by_account_suffix(
     )
     if not pool:
         return None
-    # En uzun sonekten (6 -> 3) başlayarak tekil eşleşen açık 102.* hesabını seç.
-    for width in (6, 5, 4, 3):
+    # En uzun sonekten (6 -> min_width) başlayarak tam token/kuyruk eşleşmesi ara.
+    widths = tuple(w for w in (6, 5, 4, 3) if w >= min_width)
+    for width in widths:
         width_suffixes = {s for s in suffixes if len(s) == width}
         if not width_suffixes:
             continue
         hits: list[AccountInfo] = []
         for acc in pool:
             acc_digits = re.findall(r"\d{3,16}", f"{acc.code} {acc.name}")
-            if any(
-                d == suf or d.endswith(suf) for d in acc_digits for suf in width_suffixes
-            ) or any(suf in acc.name for suf in width_suffixes):
+            if any(d == suf or d.endswith(suf) for d in acc_digits for suf in width_suffixes):
                 hits.append(acc)
         if len(hits) == 1:
             return hits[0]
@@ -234,13 +298,12 @@ def match_self_company_virman(
     """Yalnızca kanıtlı (a/b/c) şirket içi virmanları deterministik `102.*` olarak çözer."""
     if _has_virman_exclusion(row.description) or _has_third_party_iban(row.description, chart):
         return None
-    if _has_foreign_counterparty(row.counterparty, own_company_name):
-        return None
 
     target_curr = (row.currency or "TRY").upper()
     open_102 = [a for a in chart.leaf_accounts("102") if a.code != bank_account_code]
 
     # (a) Karşı 102.* ekstresi veya booked_ledger'dan aynı tarih/tutar zıt yönlü kanıt
+    #     (gürültülü counterparty alanı kanıtlı eşleşmeyi engellemez)
     if (
         opposite_102_code
         and opposite_102_code != bank_account_code
@@ -256,9 +319,9 @@ def match_self_company_virman(
             rule_id="self_company_virman",
         )
 
-    # (b) Açıklamada kendi başka 102.* IBAN'ımız veya hesap no sonekimiz eşleşiyorsa
+    # (b1) Açıklamada kendi başka 102.* IBAN'ımız açıkça (aynı banka + >=4 hane) eşleşiyorsa
     for iban in extract_ibans(row.description):
-        hit = match_bank_by_iban(iban, chart) or _pick_102_by_account_suffix(iban[-12:], open_102)
+        hit = _match_own_102_by_iban(iban, chart, open_102)
         if hit is not None and hit.code != bank_account_code:
             return MatchDecision(
                 account_code=hit.code,
@@ -269,11 +332,17 @@ def match_self_company_virman(
                 review_required=False,
                 rule_id="self_company_virman",
             )
+
+    # Zayıf sonek (b2) ve metin/banka kodu (c) çıkarımlarında 3. parti counterparty engeli korunur
+    if _has_foreign_counterparty(row.counterparty, own_company_name):
+        return None
+
     own_bank_keys = chart.detect_account_bank_keys(bank_account_code)
     suffix_hit = _pick_102_by_account_suffix(
         row.description,
         open_102,
         bank_keys=own_bank_keys or None,
+        min_width=4,
     )
     if suffix_hit is not None:
         return MatchDecision(

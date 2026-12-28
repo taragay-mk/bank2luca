@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from bank2luca.bank_registry import find_bank_keys_in_text, strip_intermediary_bank_names
 from bank2luca.chart import ChartOfAccounts, is_closed_account
 from bank2luca.models import MatchDecision, StatementRow
@@ -18,7 +20,22 @@ from bank2luca.rules_engine import (
 )
 from bank2luca.tabular import fold_turkish
 
-CARI_STRICT_PREFIXES = ("120", "320", "196", "331", "431", "336", "159")
+_REPO_WORD_RE = re.compile(r"\brepo\b")
+CARI_STRICT_PREFIXES = (
+    "120",
+    "320",
+    "196",
+    "331",
+    "431",
+    "336",
+    "159",
+    "340",
+    "349",
+    "127",
+    "329",
+    "339",
+    "136",
+)
 GENERIC_SECTOR_WORDS = frozenset(
     {
         "lojistik",
@@ -53,12 +70,13 @@ def _violates_bank_cross_check(
     return bool(stmt_banks and cand_banks and not (stmt_banks & cand_banks))
 
 
-def _violates_cari_name_match(
+def violates_cari_name_match(
     row: StatementRow,
     code: str,
     account_name: str,
     own_company_name: str,
 ) -> bool:
+    """Cari hesap adının açıklamadaki ayırt edici kelimelerle tutarsız olup olmadığını döndürür."""
     if not code.startswith(CARI_STRICT_PREFIXES):
         return False
     acc_tokens = extract_distinctive_tokens(strip_intermediary_bank_names(account_name))
@@ -127,7 +145,10 @@ def _violates_semantic_llm_guard(
     if (
         row.direction == "in"
         and code.startswith("780")
-        and any(w in desc_low for w in ("faiz", "temdit", "vadeli", "repo"))
+        and (
+            any(w in desc_low for w in ("faiz", "temdit", "vadeli"))
+            or ("antrepo" not in desc_low and _REPO_WORD_RE.search(desc_low) is not None)
+        )
     ):
         return True
     if (
@@ -164,7 +185,7 @@ def validate_post_llm_decision(
         return None
     if _violates_third_party_102_guard(row, code, own_company_name):
         return None
-    if _violates_cari_name_match(row, code, name, own_company_name):
+    if violates_cari_name_match(row, code, name, own_company_name):
         return None
     if (
         own_company_name
