@@ -156,7 +156,12 @@ def _resolve_role_account(
         code = pick_comm_770_from_chart(chart)
         return (code, chart.name_of(code), True, rule.review_required, "") if code else None
     if role_prefix == ("pos", "108"):
-        code = pick_pos_108_from_chart(chart)
+        code = pick_pos_108_from_chart(
+            chart,
+            bank_account_code=bank_account_code,
+            description_text=description_text,
+            memory=memory,
+        )
         return (code, chart.name_of(code), True, rule.review_required, "") if code else None
     if role_prefix == ("withholding_tax", "193"):
         acc = pick_withholding_193_account(

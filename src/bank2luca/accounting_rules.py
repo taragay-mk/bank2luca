@@ -17,6 +17,7 @@ from bank2luca.bank_account_selectors import (
     pick_interest_income_642_account,
     pick_payroll_335_account,
     pick_pos_108_from_chart,
+    pick_pos_maintenance_account,
     pick_withholding_193_account,
     resolve_akpos_accounts,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "pick_interest_income_642_account",
     "pick_payroll_335_account",
     "pick_pos_108_from_chart",
+    "pick_pos_maintenance_account",
     "pick_withholding_193_account",
     "resolve_akpos_accounts",
 ]
@@ -243,8 +245,14 @@ def match_generic_accounting_rule(
     if fin_dec is not None:
         return fin_dec
 
-    # 5a: POS tahsilatları (108.*) ve banka/POS masrafları (770.* personel yasak!)
-    return _match_pos_and_bank_fees(row, folded, chart)
+    # 5a: POS tahsilatları (108.*), POS bakım/ÖKC (780.*/770.*) ve banka masrafları
+    return _match_pos_and_bank_fees(
+        row,
+        folded,
+        chart,
+        bank_account_code=bank_account_code,
+        memory=memory,
+    )
 
 
 TIME_DEPOSIT_OPEN_CLOSE_KEYWORDS = (
@@ -597,10 +605,47 @@ def _is_guarantee_letter_fee_description(folded: str) -> bool:
     return any(kw in folded for kw in GUARANTEE_LETTER_FEE_KEYWORDS)
 
 
-def _match_pos_collection(folded: str, chart: ChartOfAccounts) -> MatchDecision | None:
-    if not any(kw in folded for kw in POS_COLLECTION_KEYWORDS):
+_POS_COLLECTION_EXCLUSIONS = (
+    "komisyon",
+    "bakim",
+    "ucret",
+    "iptal",
+    "iade",
+    "yazilim",
+    "donanim",
+    "okc",
+)
+_POS_MAINTENANCE_KEYWORDS = (
+    "pos yazilim",
+    "donanim bakim",
+    "pos bakim ucret",
+    "okc hizmet",
+)
+
+
+def _is_pos_collection_text(folded: str) -> bool:
+    if any(ex in folded for ex in _POS_COLLECTION_EXCLUSIONS):
+        return False
+    if any(kw in folded for kw in POS_COLLECTION_KEYWORDS):
+        return True
+    return "pos" in folded and any(kw in folded for kw in ("batch", "satis islem", "satis"))
+
+
+def _match_pos_collection(
+    folded: str,
+    chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
+    memory: MemoryStore | None = None,
+) -> MatchDecision | None:
+    if not _is_pos_collection_text(folded):
         return None
-    pos_code = pick_pos_108_from_chart(chart)
+    pos_code = pick_pos_108_from_chart(
+        chart,
+        bank_account_code=bank_account_code,
+        description_text=folded,
+        memory=memory,
+    )
     if pos_code is None:
         return None
     return MatchDecision(
@@ -611,6 +656,28 @@ def _match_pos_collection(folded: str, chart: ChartOfAccounts) -> MatchDecision 
         reason="POS tahsilatı (108)",
         review_required=False,
         rule_id="pos_collection_108",
+    )
+
+
+def _match_pos_maintenance_fee(
+    folded: str,
+    chart: ChartOfAccounts,
+    *,
+    memory: MemoryStore | None = None,
+) -> MatchDecision | None:
+    if not any(kw in folded for kw in _POS_MAINTENANCE_KEYWORDS):
+        return None
+    acc = pick_pos_maintenance_account(chart, memory=memory)
+    if acc is None:
+        return None
+    return MatchDecision(
+        account_code=acc.code,
+        account_name=acc.name,
+        source="rule",
+        confidence=0.92,
+        reason="POS yazılım/donanım bakım veya ÖKC hizmet bedeli",
+        review_required=False,
+        rule_id="pos_maintenance_fee",
     )
 
 
@@ -710,10 +777,22 @@ def _match_pos_and_bank_fees(
     row: StatementRow,
     folded: str,
     chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
+    memory: MemoryStore | None = None,
 ) -> MatchDecision | None:
     if row.direction == "in":
-        return _match_pos_collection(folded, chart) or _match_fee_reversal(folded, chart)
-    return _match_outgoing_bank_fee(folded, chart)
+        return _match_pos_collection(
+            folded,
+            chart,
+            bank_account_code=bank_account_code,
+            memory=memory,
+        ) or _match_fee_reversal(folded, chart)
+    return _match_pos_maintenance_fee(
+        folded,
+        chart,
+        memory=memory,
+    ) or _match_outgoing_bank_fee(folded, chart)
 
 
 _ICRA_CONTEXT_WORDS = ("odeme", "kesinti", "dosya", "daire", "maas", "personel")

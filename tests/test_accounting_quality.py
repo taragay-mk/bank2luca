@@ -434,3 +434,132 @@ def test_k_refund_yapi_kredi_rejected_from_400_loan_by_post_llm_guard(tmp_path: 
         reason="refund",
     )
     assert _validate_post_llm_decision(row, good_335, chart) is not None
+
+
+def test_l_pos_sales_bank_scoped_108_and_pos_maintenance_780_zero_llm(tmp_path: Path) -> None:
+    """Banka-bazlı POS satış (108.*) ve POS yazılım/donanım bakım (780.* ÖKC) 0 LLM çözülür."""
+    from bank2luca.rules_engine import match_generic_accounting_rule
+
+    ws = WorkspacePaths.from_root(tmp_path)
+    ws.ensure_dirs()
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="102.01.001", name="Akbank Vadesiz TL", currency="TRY"),
+            AccountInfo(code="102.02.001", name="VakıfBank Vadesiz TL", currency="TRY"),
+            AccountInfo(code="108.01.001", name="Akbank POS Alacakları", currency="TRY"),
+            AccountInfo(code="108.02.001", name="VakıfBank POS Alacakları", currency="TRY"),
+            AccountInfo(
+                code="770.02.001", name="Banka Komisyon ve Masraf Giderleri", currency="TRY"
+            ),
+            AccountInfo(code="780.01.001", name="ÖKC Hizmet Bedeli", currency="TRY"),
+        ]
+    )
+    chart.save_cache(ws.accounts_cache_path)
+
+    # 1) VakıfBank POS satış satırı -> VakıfBank 108.02.001 (Akbank 108.01.001 DEĞİL!)
+    vakif_pos_row = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 12, 14),
+        description="000123456 nolu pos ve batchinin satış işlemleri",
+        amount=Decimal("45000.00"),
+        direction="in",
+    )
+    dec_vakif = match_generic_accounting_rule(
+        vakif_pos_row,
+        chart,
+        bank_account_code="102.02.001",
+    )
+    assert dec_vakif is not None
+    assert dec_vakif.account_code == "108.02.001"
+    assert dec_vakif.rule_id == "pos_collection_108"
+    assert dec_vakif.review_required is False
+
+    # 2) Akbank ekstresinde aynı tip POS satış -> Akbank 108.01.001
+    akbank_pos_row = StatementRow(
+        row_index=2,
+        txn_date=date(2026, 12, 14),
+        description="000987654 nolu pos ve batchinin satış işlemleri",
+        amount=Decimal("12000.00"),
+        direction="in",
+    )
+    dec_akbank = match_generic_accounting_rule(
+        akbank_pos_row,
+        chart,
+        bank_account_code="102.01.001",
+    )
+    assert dec_akbank is not None
+    assert dec_akbank.account_code == "108.01.001"
+    assert dec_akbank.review_required is False
+
+    # 3) POS bakım/yazılım/donanım ücreti (ÇIKIŞ) -> 780.01.001 ÖKC Hizmet Bedeli
+    maint_row = StatementRow(
+        row_index=3,
+        txn_date=date(2026, 12, 14),
+        description="000123456 POS Yazılım Donanım Bakım Ücreti",
+        amount=Decimal("-1250.00"),
+        direction="out",
+    )
+    dec_maint = match_generic_accounting_rule(
+        maint_row,
+        chart,
+        bank_account_code="102.02.001",
+    )
+    assert dec_maint is not None
+    assert dec_maint.account_code == "780.01.001"
+    assert dec_maint.rule_id == "pos_maintenance_fee"
+    assert dec_maint.review_required is False
+
+    # 4) Pipeline üzerinden uçtan uca 0 LLM doğrulaması
+    class _FailIfCalledLlm:
+        warning = ""
+        llm_calls = 0
+        llm_prompt_tokens = 0
+        llm_completion_tokens = 0
+        llm_total_tokens = 0
+
+        def reset_stats(self) -> None:
+            return None
+
+        def suggest_account(self, *_args: object, **_kwargs: object) -> None:
+            raise AssertionError("LLM çağrılmamalıydı!")
+
+    stmt = tmp_path / "vakif_pos.csv"
+    stmt.write_text(
+        "\n".join(
+            [
+                "Tarih;Açıklama;Tutar",
+                "14.12.2026;000123456 nolu pos ve batchinin satış işlemleri;45.000,00",
+                "14.12.2026;000123456 POS Yazılım Donanım Bakım Ücreti;-1.250,00",
+            ]
+        ),
+        encoding="utf-8-sig",
+    )
+    res = run_statement_pipeline(
+        statement_path=stmt,
+        profile=load_profile("signed_amount", workspace=ws),
+        workspace=ws,
+        bank_account_code="102.02.001",
+        llm_client=_FailIfCalledLlm(),  # type: ignore[arg-type]
+    )
+    assert res.llm_used == 0
+    assert res.unmatched_count == 0
+    assert res.matched_count == 2
+    assert res.review_count == 0
+
+    # 5) Mizanda ÖKC/POS bakım hesabı yoksa mevcut 770.* banka masrafına düşer
+    chart_no_okc = ChartOfAccounts(
+        [
+            AccountInfo(code="102.02.001", name="VakıfBank Vadesiz TL", currency="TRY"),
+            AccountInfo(
+                code="770.02.001", name="Banka Komisyon ve Masraf Giderleri", currency="TRY"
+            ),
+        ]
+    )
+    dec_fallback = match_generic_accounting_rule(
+        maint_row,
+        chart_no_okc,
+        bank_account_code="102.02.001",
+    )
+    assert dec_fallback is not None
+    assert dec_fallback.account_code == "770.02.001"
+    assert dec_fallback.rule_id == "bank_fee_770"

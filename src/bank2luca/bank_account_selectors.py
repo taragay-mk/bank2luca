@@ -330,29 +330,86 @@ def _pick_from_memory(
     return max(counts, key=lambda c: counts[c])
 
 
-def pick_pos_108_from_chart(chart: ChartOfAccounts) -> str | None:
+_POS_KEYWORDS = ("pos", "kredi karti")
+_POS_MEMORY_KEYWORDS = ("pos", "akpos", "batch", "kredi karti")
+_POS_MAINT_ACCOUNT_KEYWORDS = ("okc", "pos bakim", "pos yazilim", "donanim bakim")
+
+
+def _narrow_pos_by_bank_keys(
+    leaf_108: list[AccountInfo],
+    bank_keys: set[str],
+) -> AccountInfo | None:
+    if not bank_keys:
+        return None
+    by_bank = [a for a in leaf_108 if account_matches_bank_keys(f"{a.code} {a.name}", bank_keys)]
+    if not by_bank:
+        return None
+    preferred = [a for a in by_bank if any(w in fold_turkish(a.name) for w in _POS_KEYWORDS)]
+    if len(preferred) == 1:
+        return preferred[0]
+    return by_bank[0] if len(by_bank) == 1 else None
+
+
+def pick_pos_108_from_chart(
+    chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
+    description_text: str = "",
+    memory: MemoryStore | None = None,
+) -> str | None:
+    """Açık `108.*` POS hesabını aktif 102 bankası → açıklama → hafıza → tekil sırasıyla seçer."""
     leaf_108 = chart.leaf_accounts("108")
     if not leaf_108:
         return None
-    tier1 = [
-        a
-        for a in leaf_108
-        if (
-            "akpos" in fold_turkish(a.name)
-            or ("akbank" in fold_turkish(a.name) and "pos" in fold_turkish(a.name))
+
+    active_keys = chart.detect_account_bank_keys(bank_account_code) if bank_account_code else set()
+    by_active = _narrow_pos_by_bank_keys(leaf_108, active_keys)
+    if by_active is not None:
+        return by_active.code
+
+    desc_keys = find_bank_keys_in_text(description_text) if description_text else set()
+    by_desc = _narrow_pos_by_bank_keys(leaf_108, desc_keys)
+    if by_desc is not None:
+        return by_desc.code
+
+    pos_pool = [a for a in leaf_108 if any(w in fold_turkish(a.name) for w in _POS_KEYWORDS)]
+    mem_pool = pos_pool or leaf_108
+    mem_code = _pick_most_frequent_from_memory(
+        memory,
+        {a.code for a in mem_pool},
+        _POS_MEMORY_KEYWORDS,
+    )
+    if mem_code is not None:
+        return mem_code
+    if len(pos_pool) == 1:
+        return pos_pool[0].code
+    return leaf_108[0].code if len(leaf_108) == 1 else None
+
+
+def pick_pos_maintenance_account(
+    chart: ChartOfAccounts,
+    *,
+    memory: MemoryStore | None = None,
+) -> AccountInfo | None:
+    """Açık `780.*`/`770.*` (personel-dışı) içinde ÖKC/POS bakım hesabını seçer."""
+    candidates: list[AccountInfo] = []
+    for prefix in ("780", "770"):
+        for acc in chart.leaf_accounts(prefix):
+            if prefix == "770" and is_forbidden_personnel_770(acc.name):
+                continue
+            folded_name = fold_turkish(acc.name)
+            if any(kw in folded_name for kw in _POS_MAINT_ACCOUNT_KEYWORDS):
+                candidates.append(acc)
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        mem_code = _pick_most_frequent_from_memory(
+            memory,
+            {a.code for a in candidates},
+            _POS_MAINT_ACCOUNT_KEYWORDS,
         )
-    ]
-    if len(tier1) == 1:
-        return tier1[0].code
-    tier2 = [
-        a
-        for a in leaf_108
-        if "pos" in fold_turkish(a.name) or "kredi karti" in fold_turkish(a.name)
-    ]
-    if len(tier2) == 1:
-        return tier2[0].code
-    if len(leaf_108) == 1:
-        return leaf_108[0].code
+        if mem_code is not None:
+            return chart.get(mem_code)
     return None
 
 
@@ -393,7 +450,7 @@ def resolve_akpos_accounts(
     notes: list[str] = []
     pos_code = _pick_from_memory(memory, chart, "108")
     if pos_code is None and len(chart) > 0:
-        pos_code = pick_pos_108_from_chart(chart)
+        pos_code = pick_pos_108_from_chart(chart, description_text="akpos akbank", memory=memory)
     if pos_code is None:
         notes.append("AKPOS 108.* POS hesabı bulunamadı — manuel kontrol gerekli")
 
