@@ -54,7 +54,7 @@ flowchart TD
 | [`models.py`](../src/bank2luca/models.py) | 246 | 209 | 9 / 1 | 21 | Frozen dataclasses (`StatementRow`, `AccountInfo`, `Rule`, `MatchDecision`, `VoucherLine`, `JournalEntry`, `ProfileConfig`, `IngestedFileRecord`, `PipelineResult`), `UNMATCHED_FALLBACK_CODE`, `FX_TL_TOLERANCE`, `VIRMAN_DAY_TOLERANCE`, `BANK_FEE_RULE_IDS`, `VIRMAN_RULE_IDS`. |
 | [`text_safety.py`](../src/bank2luca/text_safety.py) | 271 | 211 | 0 / 18 | 5 | SQL/e-Defter safe text sanitization, `cp1254` compliance checks (`is_edefter_safe`), FX-rate-preserving truncation, `normalize_doc_no` (using `math.isfinite`). |
 | [`safe_xml.py`](../src/bank2luca/safe_xml.py) | 153 | 138 | 1 / 5 | 4 | XXE/DTD/ENTITY-blocking XML parser, streaming 64 MiB ZIP member cap, recursive `iter_zip_xml_members()` with `max_members` + cumulative byte budget, dedicated `_ZipLimitError`. |
-| [`assets.py`](../src/bank2luca/assets.py) | 59 | 44 | 0 / 6 | 3 | Package-safe TOML loader using `importlib.resources.files("bank2luca")` (wheel/editable/zip-import safe). |
+| [`assets.py`](../src/bank2luca/assets.py) | 59 | 44 | 0 / 6 | 4 | Package-safe TOML loader using `importlib.resources.files("bank2luca")` (wheel/editable/zip-import safe). |
 | [`__init__.py`](../src/bank2luca/__init__.py) | 5 | 3 | 0 / 0 | — | Package metadata / version export. |
 
 ### Layer 1 — Normalization, Registry, Tabular I/O & Workspace
@@ -73,12 +73,12 @@ flowchart TD
 | --- | ---: | ---: | ---: | ---: | --- |
 | [`pdf_reader.py`](../src/bank2luca/pdf_reader.py) | 764 | 674 | 3 / 30 | 6 | Coordinate-based `pdfplumber` digital PDF parser, short-circuit digital-text check, header currency detection preserving explicit `TRY` anchors, running-balance validation gate, precompiled module-level regexes. |
 | [`statement_parser.py`](../src/bank2luca/statement_parser.py) | 352 | 313 | 0 / 15 | 1 | Unified CSV/XLSX/PDF statement parsing, `split_columns` & `signed_amount` B/A direction mapping, `currency_explicit` preservation, `parse_statement_file_with_warnings()`, `check_running_balance_continuity()` (chronological & reverse-chronological). |
-| [`auto_discover.py`](../src/bank2luca/auto_discover.py) | 479 | 408 | 1 / 25 | 2 | Recursive workspace file classification, profile auto-detection, cross-platform LibreOffice discovery (`PATH`, Windows `ProgramFiles`/`soffice.com`, macOS bundle), isolated `TemporaryDirectory()` `.xls`→`.xlsx` conversion with exit-code/timeout checks and collision-safe archiving. |
+| [`auto_discover.py`](../src/bank2luca/auto_discover.py) | 479 | 408 | 1 / 25 | 3 | Recursive workspace file classification, profile auto-detection, cross-platform LibreOffice discovery (`PATH`, Windows `ProgramFiles`/`soffice.com`, macOS bundle), isolated `TemporaryDirectory()` `.xls`→`.xlsx` conversion with exit-code/timeout checks and collision-safe archiving. |
 | [`company_identity.py`](../src/bank2luca/company_identity.py) | 180 | 151 | 1 / 9 | 1 | Infers active company identity from e-Defter/Yevmiye/Mizan (or statement majority) and flags/skips foreign-company statements accidentally placed in the same folder. |
 | [`chart.py`](../src/bank2luca/chart.py) | 863 | 772 | 1 / 22 | 9 | Luca Mizan loader, closed-account filtering, leaf-account enforcement, currency compatibility, precomputed leaf index, `102.*` and counterpart (`120/320/131/331/431/159/...`) matching with lead-token verification. |
 | [`memory.py`](../src/bank2luca/memory.py) | 366 | 337 | 1 / 1 | 6 | `MemoryStore`: JSON counterparty memory, `_token_cache` (`frozenset[str]`) for fuzzy lookup, non-destructive `bank_map` merging on `import`, SHA-256 `ingested_files`, secondary-candidate fallback on excluded accounts, KVKK/GDPR `forget()`. |
 | [`journal_learner.py`](../src/bank2luca/journal_learner.py) | 457 | 407 | 0 / 17 | 4 | In-memory GİB e-Defter XML/ZIP parsing (UTF-16 BOM / NUL handling, size-capped standalone XML) and multi-sheet Luca Yevmiye XLSX parsing grouped by `(entry_date, entry_no)`; drops `date.today()` fallbacks. |
-| [`booked_ledger.py`](../src/bank2luca/booked_ledger.py) | 614 | 566 | 2 / 9 | 2 | Multi-sheet `BookedLedgerIndex` prioritizing `e-Defter > Yevmiye XLSX > 102 Muavin` + prior Luca outputs. 1-1 multiset consumption on `(account, date, direction, amount)` plus `(direction, entry_date)`-bucketed counter-entries for split-transfer group-sum lookups. Anchored summary-row filtering avoids dropping real `"devir"`/`"toplam:"` descriptions. |
+| [`booked_ledger.py`](../src/bank2luca/booked_ledger.py) | 614 | 566 | 2 / 9 | 3 | Multi-sheet `BookedLedgerIndex` prioritizing `e-Defter > Yevmiye XLSX > 102 Muavin` + prior Luca outputs. 1-1 multiset consumption on `(account, date, direction, amount)` plus `(direction, entry_date)`-bucketed counter-entries for split-transfer group-sum lookups. Anchored summary-row filtering avoids dropping real `"devir"`/`"toplam:"` descriptions. |
 
 ### Layer 3 — Accounting Intelligence, Virman Matching & Rules
 
@@ -89,7 +89,7 @@ flowchart TD
 | [`virman_rules.py`](../src/bank2luca/virman_rules.py) | 554 | 488 | 0 / 19 | 1 | Proven self-company `102 ↔ 102` detection (sender+receiver core match, IBAN, suffix, TCMB bank code, local `[virman].tags`) and FX buy/sell matching with unique same-bank non-`vadeli` TRY fallback (`review_required=True`). |
 | [`virman_index.py`](../src/bank2luca/virman_index.py) | 445 | 406 | 3 / 7 | 1 | Bucketed `CrossStatementIndex` (`(direction, txn_date)`) and `IntraCompanyTransferRegistry` (`(min_bank, max_bank, txn_date)`). Handles symmetric `TRY ↔ EUR/USD` matching via `tl_amount`, directional duplicate suppression (allowing same-day round-trips `A→B` and `B→A`), `find_fx_spread_match()` (`0.05 < |ΔTL| <= 3%` flagged for `646`/`656` review), and `resolve_group_sum_matches()`. |
 | [`reversal_pairs.py`](../src/bank2luca/reversal_pairs.py) | 153 | 139 | 0 / 4 | 2 | Same-day/amount/currency reversal & refund pairing; blocks empty-counterparty pairing unless both legs share an explicit `reference`. |
-| [`rules_engine.py`](../src/bank2luca/rules_engine.py) | 352 | 307 | 1 / 15 | 2 | Merges embedded [`default_rules.toml`](../src/bank2luca/assets/rules/default_rules.toml) (112 lines) with optional workspace `rules/local_rules.toml` in a single read (`load_effective_rules_and_virman_tags()`); `@lru_cache(maxsize=128)` compiled regexes. |
+| [`rules_engine.py`](../src/bank2luca/rules_engine.py) | 352 | 307 | 1 / 15 | 4 | Merges embedded [`default_rules.toml`](../src/bank2luca/assets/rules/default_rules.toml) (112 lines) with optional workspace `rules/local_rules.toml` in a single read (`load_effective_rules_and_virman_tags()`); `@lru_cache(maxsize=128)` compiled regexes. |
 
 ### Layer 4 — External Integrations & LLM Guardrails
 
@@ -138,7 +138,7 @@ Every transaction traverses a strict **deterministic-first** cascade (LLM is str
 
 ## 5. Top Fan-In & Dependency Health
 
-- **Most imported modules**: `models` (21), `tabular` (18), `sanitizer` (11), `chart` (9), `normalization` (9), `bank_registry` (7), `memory` (6), `pdf_reader` (6), `luca_writer` (6), `workspace` (5), `text_safety` (5), `journal_learner` (4).
+- **Most imported modules**: `models` (21), `tabular` (18), `sanitizer` (11), `chart` (9), `normalization` (9), `bank_registry` (7), `luca_writer` (6), `memory` (6), `pdf_reader` (6), `text_safety` (5), `workspace` (5), `assets` (4), `journal_learner` (4), `rules_engine` (4), `safe_xml` (4).
 - **Circular imports**: **0** across all 32 modules.
 
 ---
