@@ -27,6 +27,7 @@ def build_synthetic_mizan(path: Path) -> Path:
     rows = [
         ("102.01.001", f"GARANTI TRY HESAP {TRY_ACC_NO} {TRY_IBAN}", 10000.0, 0.0),
         ("102.02.001", f"ISBANK EUR HESAP {EUR_ACC_NO} {EUR_IBAN}", 1000.0, 0.0),
+        ("108.01.001", "POS ALACAKLARI", 0.0, 0.0),
         ("120.01.001", "BETA PAZARLAMA LTD STI", 5000.0, 0.0),
         ("320.01.001", "ALFA TEDARIK A.S.", 0.0, 3000.0),
         ("320.02.001", "ALFA EUR TEDARIK LTD EUR", 0.0, 500.0),
@@ -212,3 +213,32 @@ def build_try_multipage_pdf_statement(path: Path) -> Path:
         (460, 695, "15.000,00"),
     ]
     return write_minimal_multipage_pdf(path, [page1, page2])
+
+
+def build_try_420_rows_multisheet_statement(path: Path) -> Path:
+    """400. satır sınırına 3 satırlık AKPOS fişi yerleştiren ~421 satırlık TRY XLSX ekstresi."""
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Hareketler"
+    ws.append(["Unvan", SYNTHETIC_COMPANY, "", "", ""])
+    ws.append(["Hesap No", TRY_ACC_NO, TRY_IBAN, "", ""])
+    ws.append(["Tarih", "Açıklama", "Tutar", "Dekont No", "Bakiye"])
+    balance = 10000.0
+    # 199 normal 2-line vouchers -> 398 data rows on Luca_Fis_01
+    for i in range(1, 200):
+        amt = float(100 + i)
+        balance += amt
+        ws.append(["02.12.2026", f"BETA PAZARLAMA tahsilat {i:03d}", amt, f"M{i:03d}", balance])
+    # Voucher 200: 3-line AKPOS voucher right at row 399..401 (must move whole to Luca_Fis_02)
+    akpos_amt = 500.0
+    balance += akpos_amt
+    ws.append(["02.12.2026", "AKPOS tahsilat KS:2.50TL", akpos_amt, "M200", balance])
+    # 10 more normal 2-line vouchers -> 20 data rows (total: 398 + 3 + 20 = 421 data rows)
+    for i in range(201, 211):
+        amt = 50.0
+        balance -= amt
+        ws.append(["03.12.2026", f"ALFA TEDARIK odeme {i:03d}", -amt, f"M{i:03d}", balance])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+    return path

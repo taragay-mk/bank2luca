@@ -34,11 +34,18 @@ def _matches_entry_amount(
 ) -> bool:
     if entry.currency == row_curr:
         return abs(entry.amount - row_amt) <= FX_TL_TOLERANCE
-    if entry.currency != "TRY" or row_tl is None or row_tl <= Decimal("0.00"):
+    entry_tl = (
+        entry.tl_amount
+        if entry.tl_amount is not None
+        else (entry.amount if entry.currency == "TRY" else None)
+    )
+    if entry_tl is None or entry_tl <= Decimal("0.00"):
+        return False
+    if row_tl is None or row_tl <= Decimal("0.00"):
         return False
     # e-Defter / Luca Yevmiye kayıtlarında döviz tutarı olmadığından %3 kur sapmasına izin verilir.
-    tol = (row_tl * FX_LEDGER_REL_TOLERANCE) if entry.booked else FX_TL_TOLERANCE
-    return abs(entry.amount - row_tl) <= max(FX_TL_TOLERANCE, tol)
+    tol = (max(entry_tl, row_tl) * FX_LEDGER_REL_TOLERANCE) if entry.booked else FX_TL_TOLERANCE
+    return abs(entry_tl - row_tl) <= max(FX_TL_TOLERANCE, tol)
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,7 @@ class CrossStatementEntry:
     source_file: str
     reference: str = ""
     booked: bool = False
+    tl_amount: Decimal | None = None
 
 
 class CrossStatementIndex:
@@ -108,6 +116,7 @@ class CrossStatementIndex:
                     source_file=source_file or row.source_file,
                     reference=row.reference.strip(),
                     booked=False,
+                    tl_amount=resolve_row_tl_amount(row),
                 )
             )
             added += 1
@@ -119,16 +128,18 @@ class CrossStatementIndex:
         for item in entries:
             if not item.account_code.startswith("102") or item.amount_tl <= Decimal("0.00"):
                 continue
+            amt_tl = quantize_money(item.amount_tl)
             self._append_entry(
                 CrossStatementEntry(
                     bank_code=item.account_code.strip(),
                     txn_date=item.entry_date,
                     direction=item.direction,
-                    amount=quantize_money(item.amount_tl),
+                    amount=amt_tl,
                     currency="TRY",
                     source_file=item.source_file,
                     reference=item.entry_no.strip(),
                     booked=True,
+                    tl_amount=amt_tl,
                 )
             )
             added += 1
@@ -286,6 +297,37 @@ class IntraCompanyTransferRegistry:
         self._by_bank_date[(other_bank, txn_date)].append(
             (pair[0], pair[1], amount_q, source_file, bank_code)
         )
+        return None
+
+    def find_fx_spread_match(
+        self,
+        *,
+        txn_date: date,
+        bank_code: str,
+        counter_code: str,
+        tl_amount: Decimal | None,
+        direction: Literal["in", "out"] | None = None,
+    ) -> tuple[str, str, Decimal, Decimal] | None:
+        """`0.05 < |ΔTL| <= 3%` aralığındaki karşı 102 bacağını (kur farkı uyarısı için) bulur."""
+        if not bank_code.startswith("102") or not counter_code.startswith("102"):
+            return None
+        if tl_amount is None or tl_amount <= Decimal("0.00"):
+            return None
+        pair = (min(bank_code, counter_code), max(bank_code, counter_code))
+        amount_q = quantize_money(abs(tl_amount))
+        for delta in range(-VIRMAN_DAY_TOLERANCE, VIRMAN_DAY_TOLERANCE + 1):
+            bucket = self._by_pair_date.get((pair[0], pair[1], txn_date + timedelta(days=delta)))
+            if not bucket:
+                continue
+            for rec_amt, rec_file, rec_bank, rec_dir in bucket:
+                if rec_bank == bank_code:
+                    continue
+                if direction is not None and rec_dir is not None and rec_dir == direction:
+                    continue
+                diff = abs(amount_q - rec_amt)
+                max_spread = max(amount_q, rec_amt) * FX_LEDGER_REL_TOLERANCE
+                if FX_TL_TOLERANCE < diff <= max_spread:
+                    return rec_file, rec_bank, rec_amt, quantize_money(diff)
         return None
 
 

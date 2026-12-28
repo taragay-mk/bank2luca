@@ -244,15 +244,17 @@ def detect_csv_delimiter(sample_text: str, preferred: str = ";") -> str:
 
 def _decode_csv_text(path: Path, chosen_encoding: str) -> str:
     raw_bytes = path.read_bytes()
+    decoded: str
     try:
-        return raw_bytes.decode(chosen_encoding)
+        decoded = raw_bytes.decode(chosen_encoding)
     except UnicodeDecodeError:
         if "utf-8" in chosen_encoding.lower():
             try:
-                return raw_bytes.decode("cp1254")
+                decoded = raw_bytes.decode("cp1254")
             except UnicodeDecodeError:
-                pass
-        decoded = raw_bytes.decode(chosen_encoding, errors="replace")
+                decoded = raw_bytes.decode(chosen_encoding, errors="replace")
+        else:
+            decoded = raw_bytes.decode(chosen_encoding, errors="replace")
         rep_count = decoded.count("\ufffd")
         if rep_count > 0:
             logger.warning(
@@ -260,7 +262,7 @@ def _decode_csv_text(path: Path, chosen_encoding: str) -> str:
                 path.name,
                 rep_count,
             )
-        return decoded
+    return decoded.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def read_csv_rows(

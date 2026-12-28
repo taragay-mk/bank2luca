@@ -12,10 +12,12 @@ from typing import Any
 import pytest
 
 from bank2luca import cli
+from bank2luca.luca_writer import LUCA_HEADERS, MAX_ROWS_PER_SHEET, quantize_money
 from bank2luca.tabular import read_xlsx_all_sheets
 from golden.builders import (
     build_fx_eur_xlsx_statement,
     build_synthetic_mizan,
+    build_try_420_rows_multisheet_statement,
     build_try_cp1254_csv_statement,
     build_try_multipage_pdf_statement,
     build_try_xlsx_statement,
@@ -106,3 +108,64 @@ def test_golden_e2e_scenario(
 
     expected = json.loads(snapshot_path.read_text(encoding="utf-8"))
     assert actual == expected
+
+
+def _summarize_multisheet(snapshot: dict[str, list[list[str]]]) -> dict[str, Any]:
+    summary: dict[str, Any] = {}
+    voucher_keys_by_sheet: dict[str, set[tuple[str, str]]] = {}
+    for sheet_name, rows in snapshot.items():
+        assert tuple(rows[0]) == LUCA_HEADERS
+        data_rows = rows[1:]
+        assert len(data_rows) <= MAX_ROWS_PER_SHEET
+        debit_total = Decimal("0.00")
+        credit_total = Decimal("0.00")
+        voucher_keys: set[tuple[str, str]] = set()
+        for row in data_rows:
+            debit_total += quantize_money(Decimal(row[7] or "0"))
+            credit_total += quantize_money(Decimal(row[8] or "0"))
+            voucher_keys.add((row[1], row[4]))
+        assert debit_total == credit_total
+        voucher_keys_by_sheet[sheet_name] = voucher_keys
+        summary[sheet_name] = {
+            "row_count": len(data_rows),
+            "voucher_count": len(voucher_keys),
+            "total_debit": _normalize_cell(debit_total),
+            "total_credit": _normalize_cell(credit_total),
+            "first_row": data_rows[0],
+            "last_row": data_rows[-1],
+        }
+    assert "Luca_Fis_01" in voucher_keys_by_sheet
+    assert "Luca_Fis_02" in voucher_keys_by_sheet
+    assert voucher_keys_by_sheet["Luca_Fis_01"].isdisjoint(voucher_keys_by_sheet["Luca_Fis_02"])
+    return summary
+
+
+def test_golden_try_420_rows_multisheet(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    build_synthetic_mizan(tmp_path / "mizan.xlsx")
+    seed_tcmb_cache(tmp_path)
+    build_try_420_rows_multisheet_statement(tmp_path / "try_420.xlsx")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("bank2luca.tcmb.default_tcmb_fetch", _forbid_network)
+
+    assert cli.main(["--no-llm", "--no-tcmb"]) == 0
+    outputs = sorted((tmp_path / "output").glob("*_luca*.xlsx"))
+    assert len(outputs) == 1
+    luca_xlsx = outputs[0]
+    assert cli.main(["verify", str(luca_xlsx)]) == 0
+
+    summary = _summarize_multisheet(_snapshot_workbook(luca_xlsx))
+    snapshot_path = EXPECTED_DIR / "try_420_rows_multisheet.json"
+    if os.environ.get("UPDATE_GOLDEN") == "1":
+        EXPECTED_DIR.mkdir(parents=True, exist_ok=True)
+        snapshot_path.write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        assert snapshot_path.is_file()
+        return
+
+    expected = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    assert summary == expected
