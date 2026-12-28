@@ -611,7 +611,7 @@
         <a href="#guvenlik">Güvenlik</a>
       </nav>
       <div class="nav-actions">
-        <a class="btn btn-outline" href="https://github.com/taragay-mk/bank2luca/releases/latest" target="_blank" rel="noopener">v0.6.4</a>
+        <a class="btn btn-outline" href="https://github.com/taragay-mk/bank2luca/releases/latest" target="_blank" rel="noopener">v0.6.10</a>
         <a class="btn btn-primary" href="https://github.com/taragay-mk/bank2luca" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
@@ -622,7 +622,7 @@
       <div>
         <div class="eyebrow">
           <span class="eyebrow-dot"></span>
-          <span>Açık Kaynak Python CLI · MIT Lisansı · v0.6.4</span>
+          <span>Açık Kaynak Python CLI · MIT Lisansı · v0.6.10</span>
         </div>
         <h1>Banka Ekstresinden Luca MMP Muhasebe Fişine, Tek Komutla.</h1>
         <p class="hero-sub">
@@ -662,7 +662,9 @@
   <span class="t-warn">FALLBACK</span>  <span class="t-key"> 1 satır</span>  <span class="t-dim">(999.99.999 inceleme raporu)</span>
 
 <span class="t-ok">✓</span> output/banka_luca_20261228.xlsx  <span class="t-dim">(dengeli, MF, 1 sayfa)</span>
-<span class="t-ok">✓</span> output/banka_inceleme_20261228.xlsx</pre>
+<span class="t-ok">✓</span> output/banka_inceleme_20261228.xlsx
+<span class="t-cmd">$ uv run bank2luca verify</span>
+<span class="t-ok">✓</span> 14 sütun (A:N) · Borç == Alacak · ≤400 satır/sayfa · e-Defter güvenli</pre>
       </div>
     </div>
   </section>
@@ -686,8 +688,8 @@
         <div class="stat-lbl">Runtime Bağımlılığı (0 pandas)</div>
       </div>
       <div class="stat-item">
-        <div class="stat-val">178 / 90%</div>
-        <div class="stat-lbl">Sentetik Test &amp; Satır Kapsamı</div>
+        <div class="stat-val">219 / 90%</div>
+        <div class="stat-lbl">Test (Golden E2E Dahil) &amp; Kapsam</div>
       </div>
     </div>
   </div>
@@ -752,10 +754,10 @@
             <div class="layer-sub">booked · reversal_pair</div>
           </div>
           <div class="layer-desc">
-            <code>e-Defter &gt; Luca Yevmiye &gt; 102 Muavin</code> önceliğiyle her
+            Çok sayfalı <code>e-Defter &gt; Luca Yevmiye &gt; 102 Muavin</code> önceliğiyle her
             <code>102.*</code> hesabı için <strong>(hesap, tarih, yön, tutar)</strong> bazında
-            1-1 tüketimli ön-filtre uygular. Haftalık/aylık karışık giriş sıklığında ekstre
-            temizliği gerektirmeden yalnızca işlenmemiş hareketleri ve ters işlem çiftlerini geçirir
+            1-1 tüketimli ön-filtre uygular. Yürüyen bakiye sürekliliği ve satır anomalilerini
+            uyarı olarak raporlar; döviz uyumlu ters işlem çiftlerini ve kayıtlı satırları eler
             (<code>--include-booked</code> ile ön-eleme kapatılabilir).
           </div>
           <span class="badge b-info">0 LLM · Ön-Eleme</span>
@@ -768,9 +770,11 @@
             <div class="layer-sub">RULE · default + local TOML</div>
           </div>
           <div class="layer-desc">
-            Kendi hesap virmanı (<code>102↔102</code>), aynı gün parçalı transfer grup toplamı,
-            döviz alım/satım, POS tahsilatı &amp; AKPOS <code>KS:</code> komisyonu, ÖKC/POS bakım,
-            kredi, vadeli/stopaj, maaş, icra (<code>369.*</code>), teminat mektubu, vergi/SGK ve masraf kuralları.
+            Kendi hesap virmanı (<code>102↔102</code>), simetrik <code>TRY ↔ EUR/USD</code>
+            eşleştirme, <code>646</code>/<code>656</code> kur farkı inceleme uyarısı, aynı gün
+            parçalı transfer grup toplamı, ters yönlü (<code>A→B</code> / <code>B→A</code>)
+            virman ayrımı, POS/AKPOS, ÖKC bakım, kredi, vadeli/stopaj, maaş, icra
+            (<code>369.*</code>), teminat mektubu, vergi/SGK ve masraf kuralları.
           </div>
           <span class="badge b-ok">0 LLM · Deterministik</span>
         </div>
@@ -796,7 +800,9 @@
             <div class="layer-sub">LLM · --no-llm ile kapalı</div>
           </div>
           <div class="layer-desc">
-            Yalnızca eşleşmeyen satırlarda yerel Ollama çalışır. Yön/döviz/banka uyumu,
+            Yalnızca eşleşmeyen satırlarda yerel Ollama çalışır (uzak adreslerde
+            <code>https://</code> ve <code>--allow-remote-llm</code> zorunlu). Ham açıklama
+            gönderilmez; IBAN, e-posta ve TR GSM maskelenir. Yön/döviz/banka uyumu,
             kapalı/ana hesap, öz-hesap ve sigorta poliçe iptal iadesi (<code>679.*</code>)
             korumalarından geçmeyen öneriler reddedilir.
           </div>
@@ -847,26 +853,32 @@
           <h3>TCMB Günlük Kur &amp; Döviz Uyumu</h3>
           <p>
             Kuru eksik dövizli satırlarda <code>https://www.tcmb.gov.tr</code> bülteninden
-            (varsayılan: bir önceki iş günü) döviz alış kurunu çekip yerel önbellekte saklar.
-            <code>--no-tcmb</code> ile tamamen çevrimdışı çalışabilir.
+            (15 günlük tatil köprüsü geri araması, HTTPS/2 MiB sınırı, boş XML önbellek engeli)
+            döviz alış kurunu çekip saklar. Çapraz döviz <code>102↔102</code> kur farkları
+            (<code>646</code>/<code>656</code>) incelemeye işaretlenir; <code>--no-tcmb</code>
+            ile tamamen çevrimdışı çalışabilir.
           </p>
         </div>
         <div class="card">
           <div class="card-icon">C</div>
-          <h3>Akıllı PDF &amp; Eski .xls Okuma</h3>
+          <h3>Akıllı PDF, CSV &amp; Eski .xls Okuma</h3>
           <p>
-            Dijital PDF ekstreleri <code>pdfplumber</code> koordinatlarıyla ayrıştırır ve
-            yürüyen bakiye (running balance) doğrulama kapısından geçirir. Eski <code>.xls</code>
-            dosyalarını sistemde LibreOffice kuruluysa otomatik <code>.xlsx</code> formatına çevirir.
+            Dijital PDF ekstreleri <code>pdfplumber</code> koordinatlarıyla ayrıştırır; açık
+            başlık para birimini (<code>TRY</code>) korur ve yürüyen bakiye kapısından geçirir.
+            CSV'de <code>\r\n</code>/<code>\r</code> çok satırlı alan normalizasyonu ve yürüyen
+            bakiye süreklilik uyarısı yapar; eski <code>.xls</code> dosyalarını izole geçici
+            dizinde LibreOffice ile <code>.xlsx</code>'e çevirir.
           </p>
         </div>
         <div class="card">
           <div class="card-icon">D</div>
-          <h3>Luca MMP Hazır Çıktı &amp; İnceleme Raporu</h3>
+          <h3>Luca MMP Çıktı &amp; <code>verify</code> Doğrulayıcı</h3>
           <p>
             <code>MF</code> belge türlü, borç/alacak dengesi doğrulanmış, sayfa başı en fazla
-            <strong>400 satırlık</strong> <code>*_luca_*.xlsx</code> fişi ve tüm satırların
-            karar gerekçesini içeren <code>*_inceleme_*.xlsx</code> raporu üretir.
+            <strong>400 satırlık</strong> (çok satırlı <code>AKPOS</code> fişlerini bölmeden)
+            <code>*_luca_*.xlsx</code> fişi ve <code>*_inceleme_*.xlsx</code> raporu üretir.
+            Alt klasör dosya adı çakışmaları ayrıştırılır; salt-okunur
+            <code>bank2luca verify</code> ile aktarım öncesi tüm fişler denetlenir.
           </p>
         </div>
       </div>
@@ -1040,11 +1052,12 @@
         </div>
         <div class="card">
           <div class="card-icon">3</div>
-          <h3>Önizleyin, Çalıştırın, Kontrol Edin</h3>
+          <h3>Önizleyin, Çalıştırın, Doğrulayın</h3>
           <p>
             Şirket klasöründe önce <code>uv run bank2luca --dry-run</code> ile katman
-            dağılımını görün, sonra <code>uv run bank2luca</code> çalıştırın.
+            dağılımını görün, ardından <code>uv run bank2luca</code> çalıştırın.
             <code>*_luca_*.xlsx</code> dosyasını yüklemeden önce
+            <code>uv run bank2luca verify</code> ile denetleyin ve
             <code>*_inceleme_*.xlsx</code> raporundaki sarı (<code>EVET</code>) satırları
             gözden geçirin.
           </p>
@@ -1073,13 +1086,23 @@ uv run bank2luca --dry-run
 uv run bank2luca --no-llm --no-tcmb
 
 # Defterde kayıtlı görünen satırları da yeniden işle
-uv run bank2luca --include-booked --force</pre>
+uv run bank2luca --include-booked --force
+
+# Üretilen Luca fiş XLSX çıktılarını salt-okunur doğrula
+uv run bank2luca verify</pre>
 
         <pre class="code-panel" id="panel-sub" style="margin:0"># Tek bir ekstreyi belirli profil ve hesap koduyla çalıştır
 uv run bank2luca run ekstre.csv -p signed_amount -b 102.XX.XXX -c mizan.xlsx
 
 # e-Defter XML/ZIP veya Luca Yevmiye XLSX dosyasından öğren
 uv run bank2luca learn yevmiye.xml edefter.zip luca_yevmiye.xlsx
+
+# Luca'ya aktarmadan önce fiş XLSX çıktılarını doğrula
+uv run bank2luca verify output/20261228_ekstre_luca_fis.xlsx --max-rows 400
+
+# KVKK/GDPR kapsamında yerel hafızadan desenle eşleşen kayıtları sil
+uv run bank2luca forget "ornek firma" --dry-run
+uv run bank2luca forget "ornek firma"
 
 # Yeni banka profili şablonu oluştur
 uv run bank2luca profile-init ozel_banka --base standard -b 102.XX.XXX
@@ -1117,25 +1140,29 @@ review_required = false</pre>
       </div>
       <div class="grid-3">
         <div class="card">
-          <h3>Güvenli XML &amp; ZIP Okuma</h3>
+          <h3>Güvenli XML, ZIP &amp; Dosya İzolasyonu</h3>
           <p>
             <code>safe_xml.py</code> DTD/ENTITY bildirimlerini reddeder (XXE koruması) ve iç içe
-            ZIP açımlarında 64 MiB akışlı boyut sınırı uygular.
+            ZIP açımlarında <code>max_members</code> ile 64 MiB/kümülatif boyut bütçesi uygular.
+            <code>.xls</code> dönüşümleri izole geçici dizinde yürütülür.
           </p>
         </div>
         <div class="card">
-          <h3>Çıktı &amp; Enjeksiyon Koruması</h3>
+          <h3>KVKK / GDPR &amp; Enjeksiyon Koruması</h3>
           <p>
-            Luca SQL hatalarına karşı problemli karakter temizliği, Excel formül enjeksiyonu
-            koruması, atomik dosya yazımı ve yol geçişi (path traversal) engelleri içerir.
+            Çalışma dosyaları POSIX <code>0600</code> izinleriyle atomik yazılır;
+            <code>bank2luca forget</code> hedefli silme sağlar. Uzak LLM için
+            <code>https://</code> ve <code>--allow-remote-llm</code> zorunludur, PII maskelenir.
+            SQL, formül enjeksiyonu ve yol geçişi korumaları aktiftir.
           </p>
         </div>
         <div class="card">
-          <h3>Hafif Kurulum &amp; CI Kalite Kilidi</h3>
+          <h3>Hafif Kurulum &amp; Golden E2E CI</h3>
           <p>
             Sıfır <code>pandas</code>, yalnızca 4 bağımlılık (<code>Decimal</code> hesap),
-            Ubuntu (Python 3.11–3.13) + Windows 11 matrisinde CI, <code>C901 &lt;= 10</code>
-            ve <strong>178 test / %90 kapsam</strong>.
+            Ubuntu (Python 3.11–3.13) + Windows 11 matrisinde CI, <code>C901 &lt;= 10</code>,
+            golden E2E (<code>420</code> satır <code>AKPOS</code> dahil) ve
+            <strong>219 test / %90 kapsam</strong>.
           </p>
         </div>
       </div>
@@ -1145,7 +1172,7 @@ review_required = false</pre>
   <footer>
     <div class="container footer-inner">
       <div>
-        <strong>bank2luca</strong> v0.6.4 · MIT Lisansı · Copyright &copy; 2026 Ahmetcan Tekince
+        <strong>bank2luca</strong> v0.6.10 · MIT Lisansı · Copyright &copy; 2026 Ahmetcan Tekince
       </div>
       <div style="display:flex; gap:18px; flex-wrap:wrap;">
         <a href="https://github.com/taragay-mk/bank2luca" target="_blank" rel="noopener">GitHub Repo</a>
