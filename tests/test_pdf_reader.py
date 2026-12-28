@@ -314,7 +314,7 @@ def test_g_participation_bank_sanitizer_and_gayrinakdi_fee_rule() -> None:
     )
     fee_dec = match_generic_accounting_rule(fee_row, chart)
     assert fee_dec is not None
-    assert fee_dec.account_code == "770.02.0010"
+    assert fee_dec.account_code == "780.01.001"
 
     inst_row = StatementRow(
         row_index=2,

@@ -318,7 +318,8 @@ class ChartOfAccounts:
         last_desc_tok = ordered_tokens[-1] if ordered_tokens else ""
         folded_raw = fold_turkish(text)
         is_bill_payment = any(
-            kw in folded_raw for kw in ("fatura tahsilat", "fatura odeme", "fatura bedel")
+            kw in folded_raw
+            for kw in ("fatura tahsilat", "fatura odeme", "fatura bedel", "fat tahs", "fat odeme")
         )
         target_curr = (preferred_currency or "TRY").upper().strip() or "TRY"
         scored = self._score_counterpart_candidates(
@@ -345,6 +346,47 @@ class ChartOfAccounts:
             review_required=confidence < 0.85,
         )
 
+    def _lead_token_matches(self, lead_tok: str, desc_tokens: set[str]) -> bool:
+        if lead_tok in desc_tokens:
+            return True
+        if len(lead_tok) < 4:
+            return False
+        return any(
+            len(dt) >= 4 and (dt.startswith(lead_tok) or lead_tok.startswith(dt))
+            for dt in desc_tokens
+        )
+
+    @staticmethod
+    def _counterpart_qualifies(
+        acc_ordered: list[str],
+        acc_tokens: set[str],
+        hits: set[str],
+        hit_count: int,
+        *,
+        is_bill_payment: bool,
+        utility_words: frozenset[str],
+    ) -> tuple[bool, bool, bool]:
+        needed = len(acc_tokens)
+        lead_tok = acc_ordered[0]
+        lead_two_match = len(acc_ordered) >= 2 and acc_ordered[0] in hits and acc_ordered[1] in hits
+        full_match = hit_count == needed and (needed >= 2 or len(next(iter(hits))) >= 6)
+        high_partial = needed >= 3 and hit_count >= 2 and (hit_count / needed) >= 0.75
+        lead_brand_match = (
+            needed >= 4
+            and (len(lead_tok) >= 4 or lead_two_match)
+            and lead_tok in hits
+            and hit_count >= 3
+            and (hit_count / needed) >= 0.50
+        )
+        bill_brand_match = (
+            is_bill_payment
+            and len(lead_tok) >= 6
+            and lead_tok in hits
+            and bool(acc_tokens & utility_words)
+        )
+        ok = full_match or high_partial or lead_brand_match or bill_brand_match
+        return ok, full_match, bill_brand_match
+
     def _score_counterpart_candidates(
         self,
         desc_tokens: set[str],
@@ -363,42 +405,29 @@ class ChartOfAccounts:
                 continue
             acc_ordered = expand_counterpart_tokens(acc.name)
             acc_tokens = set(acc_ordered)
-            if not acc_tokens:
+            if not acc_tokens or not self._lead_token_matches(acc_ordered[0], desc_tokens):
                 continue
             hits = desc_tokens & acc_tokens
             if not hits:
                 continue
-            unmatched_acc = acc_tokens - hits
-            prefix_hit = _has_prefix_match(desc_tokens, hits, unmatched_acc, last_desc_tok)
+            prefix_hit = _has_prefix_match(desc_tokens, hits, acc_tokens - hits, last_desc_tok)
             hit_count = len(hits) + prefix_hit
             needed = len(acc_tokens)
-            lead_tok = acc_ordered[0]
-            lead_two_match = (
-                len(acc_ordered) >= 2 and acc_ordered[0] in hits and acc_ordered[1] in hits
+            ok, full_match, bill_brand_match = self._counterpart_qualifies(
+                acc_ordered,
+                acc_tokens,
+                hits,
+                hit_count,
+                is_bill_payment=is_bill_payment,
+                utility_words=utility_words,
             )
-            # Güvenli eşik: tam eşleşme, %75 kısmi, marka kökü veya fatura tahsilatı kurumu.
-            full_match = hit_count == needed and (needed >= 2 or len(next(iter(hits))) >= 6)
-            high_partial = needed >= 3 and hit_count >= 2 and (hit_count / needed) >= 0.75
-            lead_brand_match = (
-                needed >= 4
-                and (len(lead_tok) >= 4 or lead_two_match)
-                and lead_tok in hits
-                and hit_count >= 3
-                and (hit_count / needed) >= 0.50
-            )
-            bill_brand_match = (
-                is_bill_payment
-                and len(lead_tok) >= 6
-                and lead_tok in hits
-                and bool(acc_tokens & utility_words)
-            )
-            if not (full_match or high_partial or lead_brand_match or bill_brand_match):
+            if not ok:
                 continue
             score = (
                 len(hits) * 25
                 + prefix_hit * 15
                 + (20 if full_match else 0)
-                + (15 if lead_tok in hits else 0)
+                + (15 if acc_ordered[0] in hits else 0)
                 + (15 if bill_brand_match else 0)
             )
             if (direction == "in" and acc.code.startswith("120")) or (
@@ -407,10 +436,7 @@ class ChartOfAccounts:
                 score += 10
             acc_curr, explicit = self.account_currency(acc.code)
             if explicit:
-                if acc_curr == target_curr:
-                    score += 30
-                elif target_curr == "TRY":
-                    score -= 30
+                score += 30 if acc_curr == target_curr else (-30 if target_curr == "TRY" else 0)
             scored.append((score, acc, hit_count, needed))
         return scored
 

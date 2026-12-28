@@ -13,6 +13,7 @@ from bank2luca.normalization import (
     TOXIC_PHRASES_RE,
     extract_core_company_tokens,
     extract_ibans,
+    fuzzy_token_overlap,
     strip_counterpart_noise,
 )
 from bank2luca.tabular import fold_turkish, parse_turkish_decimal
@@ -196,15 +197,16 @@ def _same_entity(candidate: str, own_company: str) -> bool:
 
 
 def is_same_core_entity(candidate: str, own_company: str) -> bool:
-    """Çekirdek unvan token'larına göre adayın aktif şirketle aynı olup olmadığını döndürür."""
+    """Çekirdek unvan token'larına göre (tek-harf toleranslı) aynı şirket kontrolü."""
     if not candidate or not own_company:
         return False
     c_tokens = extract_core_company_tokens(candidate)
     o_tokens = extract_core_company_tokens(own_company)
     if not c_tokens or not o_tokens:
         return False
-    overlap = len(c_tokens & o_tokens)
-    if c_tokens <= o_tokens and overlap >= min(2, len(o_tokens)):
+    matched = fuzzy_token_overlap(c_tokens, o_tokens)
+    overlap = len(matched)
+    if matched == c_tokens and overlap >= min(2, len(o_tokens)):
         return True
     return (overlap / max(len(c_tokens), len(o_tokens))) >= 0.75
 
@@ -332,6 +334,40 @@ def _extract_participation_parties(
     return None
 
 
+def _extract_fast_or_refund(
+    compact: str,
+    own_company: str,
+) -> tuple[str, str] | None:
+    fast_m = FAST_GELEN_RE.search(compact)
+    if fast_m:
+        party = _clean_party_name(fast_m.group(1))
+        if party and not _same_entity(party, own_company):
+            return party, "Gelen FAST"
+    refund_m = REFUND_RE.search(compact)
+    if refund_m:
+        party = _clean_party_name(refund_m.group(1))
+        if party and not _same_entity(party, own_company):
+            return party, "Giden işlemin iadesi"
+    return None
+
+
+def _extract_iban_transfer(
+    compact: str,
+    own_company: str,
+    direction: str,
+) -> tuple[str, str] | None:
+    match = IBAN_TRANSFER_RE.search(compact)
+    if not match:
+        return None
+    sender = _clean_party_name(match.group(1))
+    receiver = _clean_party_name(match.group(2))
+    if _is_both_own_company(sender, receiver, own_company):
+        return sender, "Şirket içi virman"
+    party = _pick_counterparty(sender, receiver, own_company, direction)
+    action = "Gelen havale" if direction == "in" else "Giden havale"
+    return party, action
+
+
 def extract_transfer_parties(
     text: str,
     *,
@@ -343,31 +379,17 @@ def extract_transfer_parties(
         return "", ""
     compact = MULTI_SPACE_RE.sub(" ", text.replace("\xa0", " ")).strip()
 
-    fast_m = FAST_GELEN_RE.search(compact)
-    if fast_m:
-        party = _clean_party_name(fast_m.group(1))
-        if party and not _same_entity(party, own_company):
-            return party, "Gelen FAST"
+    fast_or_refund = _extract_fast_or_refund(compact, own_company)
+    if fast_or_refund is not None:
+        return fast_or_refund
 
     part_hit = _extract_participation_parties(compact, own_company, direction)
     if part_hit is not None:
         return part_hit
 
-    refund_m = REFUND_RE.search(compact)
-    if refund_m:
-        party = _clean_party_name(refund_m.group(1))
-        if party and not _same_entity(party, own_company):
-            return party, "Giden işlemin iadesi"
-
-    match = IBAN_TRANSFER_RE.search(compact)
-    if match:
-        sender = _clean_party_name(match.group(1))
-        receiver = _clean_party_name(match.group(2))
-        if _is_both_own_company(sender, receiver, own_company):
-            return sender, "Şirket içi virman"
-        party = _pick_counterparty(sender, receiver, own_company, direction)
-        action = "Gelen havale" if direction == "in" else "Giden havale"
-        return party, action
+    iban_hit = _extract_iban_transfer(compact, own_company, direction)
+    if iban_hit is not None:
+        return iban_hit
 
     for pattern in (VAKIF_TRANSFER_RE, TARAFINDAN_TRANSFER_RE):
         hit = _extract_directional_match(compact, pattern, own_company, direction)
@@ -401,12 +423,8 @@ def build_clean_description(
                 )
             )
         )
-        raw_body = (
+        cleaned_body = (
             f"{clean_party} - {action}" if (clean_party and action) else (clean_party or action)
-        )
-        cleaned_body = strip_counterpart_noise(
-            strip_intermediary_bank_names(raw_body),
-            own_company_name=own_company,
         )
         return clean_party, sanitize_description(
             f"{cleaned_body} {rate_snippet}" if rate_snippet else cleaned_body,

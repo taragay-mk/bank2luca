@@ -285,6 +285,61 @@ class BookedLedgerIndex:
                     return None
         return hits[0] if len(hits) == 1 else None
 
+    def _record_journal_months(
+        self,
+        entries: Sequence[JournalEntry],
+        covered_months: set[tuple[str, int, int]],
+    ) -> None:
+        for item in entries:
+            if item.account_code.startswith("102"):
+                covered_months.add(
+                    (item.account_code.strip(), item.entry_date.year, item.entry_date.month)
+                )
+
+    def _ingest_edefter_files(
+        self,
+        edefter_files: Sequence[Path],
+    ) -> set[tuple[str, int, int]]:
+        covered: set[tuple[str, int, int]] = set()
+        for path in edefter_files:
+            entries = (
+                read_edefter_xml(path) if path.suffix.lower() == ".xml" else read_edefter_zip(path)
+            )
+            self.add_journal_entries(entries, source_file=path.name)
+            self._record_journal_months(entries, covered)
+        return covered
+
+    def _ingest_yevmiye_files(
+        self,
+        yevmiye_files: Sequence[Path],
+        covered_months: set[tuple[str, int, int]],
+    ) -> set[tuple[str, int, int]]:
+        yevmiye_months: set[tuple[str, int, int]] = set()
+        for path in yevmiye_files:
+            raw_entries = parse_luca_yevmiye_xlsx(path)
+            filtered = [
+                item
+                for item in raw_entries
+                if (item.account_code.strip(), item.entry_date.year, item.entry_date.month)
+                not in covered_months
+            ]
+            self.add_journal_entries(filtered, source_file=path.name)
+            self._record_journal_months(filtered, yevmiye_months)
+        return yevmiye_months
+
+    def _ingest_muavin_files(
+        self,
+        muavin_files: Sequence[Path],
+        covered_months: set[tuple[str, int, int]],
+    ) -> None:
+        for muavin_path in muavin_files:
+            if not muavin_path.is_file():
+                continue
+            for entry in parse_luca_muavin_xlsx(muavin_path):
+                key = (entry.account_code.strip(), entry.entry_date.year, entry.entry_date.month)
+                if key not in covered_months:
+                    self.add_entry(entry)
+
     @classmethod
     def from_files(
         cls,
@@ -300,43 +355,9 @@ class BookedLedgerIndex:
         yevmiye_files = [
             p for p in journal_files if p.is_file() and p.suffix.lower() in (".xlsx", ".xlsm")
         ]
-
-        covered_months: set[tuple[str, int, int]] = set()
-        for path in edefter_files:
-            entries = (
-                read_edefter_xml(path) if path.suffix.lower() == ".xml" else read_edefter_zip(path)
-            )
-            index.add_journal_entries(entries, source_file=path.name)
-            for item in entries:
-                if item.account_code.startswith("102"):
-                    covered_months.add(
-                        (item.account_code.strip(), item.entry_date.year, item.entry_date.month)
-                    )
-
-        yevmiye_months: set[tuple[str, int, int]] = set()
-        for path in yevmiye_files:
-            raw_entries = parse_luca_yevmiye_xlsx(path)
-            filtered = [
-                item
-                for item in raw_entries
-                if (item.account_code.strip(), item.entry_date.year, item.entry_date.month)
-                not in covered_months
-            ]
-            index.add_journal_entries(filtered, source_file=path.name)
-            for item in filtered:
-                if item.account_code.startswith("102"):
-                    yevmiye_months.add(
-                        (item.account_code.strip(), item.entry_date.year, item.entry_date.month)
-                    )
-
-        covered_months |= yevmiye_months
-        for muavin_path in muavin_files:
-            if not muavin_path.is_file():
-                continue
-            for entry in parse_luca_muavin_xlsx(muavin_path):
-                key = (entry.account_code.strip(), entry.entry_date.year, entry.entry_date.month)
-                if key not in covered_months:
-                    index.add_entry(entry)
+        covered_months = index._ingest_edefter_files(edefter_files)
+        covered_months |= index._ingest_yevmiye_files(yevmiye_files, covered_months)
+        index._ingest_muavin_files(muavin_files, covered_months)
         return index
 
 

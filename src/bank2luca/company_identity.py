@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -14,7 +13,7 @@ from bank2luca.auto_discover import DiscoveredFiles
 from bank2luca.journal_learner import is_yevmiye_xml_member, local_tag
 from bank2luca.normalization import extract_core_company_tokens
 from bank2luca.pdf_reader import OWN_COMPANY_RE, read_pdf_first_page_text
-from bank2luca.safe_xml import parse_safe_xml, read_zip_member_capped
+from bank2luca.safe_xml import iter_zip_xml_members, parse_safe_xml
 from bank2luca.sanitizer import extract_own_company_name
 from bank2luca.tabular import fold_turkish, read_tabular_rows
 
@@ -79,27 +78,10 @@ def _identity_from_zip_member(filename: str, data: bytes) -> CompanyIdentity | N
 def _identity_from_edefter_zip(zip_path: Path) -> CompanyIdentity | None:
     try:
         with zipfile.ZipFile(zip_path) as zf:
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                low = info.filename.lower()
-                if low.endswith(".xml"):
-                    ident = _identity_from_zip_member(
-                        info.filename,
-                        read_zip_member_capped(zf, info),
-                    )
-                    if ident is not None:
-                        return ident
-                elif low.endswith(".zip"):
-                    with zipfile.ZipFile(io.BytesIO(read_zip_member_capped(zf, info))) as nzf:
-                        for ninfo in nzf.infolist():
-                            if not ninfo.is_dir() and ninfo.filename.lower().endswith(".xml"):
-                                ident = _identity_from_zip_member(
-                                    ninfo.filename,
-                                    read_zip_member_capped(nzf, ninfo),
-                                )
-                                if ident is not None:
-                                    return ident
+            for filename, data in iter_zip_xml_members(zf, max_depth=1):
+                ident = _identity_from_zip_member(filename, data)
+                if ident is not None:
+                    return ident
     except ZIP_READ_ERRORS:
         return None
     return None

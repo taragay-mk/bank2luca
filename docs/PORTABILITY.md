@@ -60,3 +60,60 @@ bank2luca import backup_memory.json
 ```
 
 `ingested_files` kayıtları dosya yolu yerine **SHA-256 içerik özeti** ile tutulur; bu nedenle klasörü Windows'tan Linux'a taşıdığınızda aynı ekstre yeniden işlenmez.
+
+## 6. Çoklu Şirket Kullanımı (1 Klasör = 1 Şirket İzolasyonu)
+
+`bank2luca` tüm durumunu geçerli çalışma klasörü (`PWD`) altında tutar; küresel bir veritabanı veya kullanıcı geneli ortak hafıza kullanmaz. Bu nedenle **her şirket için ayrı bir klasör** açın ve komutu o klasör içinden çalıştırın:
+
+- `data/memory.json` — yalnızca o şirketin öğrenilmiş karşı hesap ve `bank_map` hafızası
+- `data/accounts_cache.json` — yalnızca o şirketin mizan / hesap planı önbelleği
+- `output/` — yalnızca o şirket için üretilen Luca fişi ve inceleme raporları
+- `rules/local_rules.toml` *(opsiyonel)* — yalnızca o şirkete özel virman etiketleri ve kural ezmeleri
+
+### Örnek Çoklu Şirket Dizin Yapısı
+
+```text
+calisma_alani/
+├── sirket_a/
+│   ├── mizan.xlsx
+│   ├── ekstreler/
+│   │   ├── banka_1_try.xlsx
+│   │   └── banka_2_usd.pdf
+│   ├── rules/
+│   │   └── local_rules.toml      # yalnızca sirket_a için geçerli
+│   ├── data/
+│   │   ├── accounts_cache.json
+│   │   └── memory.json
+│   └── output/
+└── sirket_b/
+    ├── mizan.xlsx
+    ├── yevmiye_edefter.zip
+    ├── banka_1_try.csv
+    ├── data/
+    │   ├── accounts_cache.json
+    │   └── memory.json
+    └── output/
+```
+
+### Örnek `rules/local_rules.toml` (Sentetik)
+
+```toml
+# Şirkete özel şirket içi virman etiketleri (tam kelime eşleşmesiyle)
+[virman]
+tags = ["VRMN", "AKTARIMKODU"]
+
+# Varsayılan kuralı aynı `id` ile şirkete özel sabit hesap koduna ezme
+[[rules]]
+id = "bsmv_komisyon"
+name = "Banka Masraf ve Komisyonu"
+priority = 10
+direction = "out"
+keywords = ["bsmv", "komisyon", "eft ucreti", "havale ucreti"]
+account_code = "770.XX.001"
+confidence = 0.95
+review_required = false
+```
+
+### Yabancı Şirket Ekstresi Koruması
+
+`company_identity.py`, aktif klasördeki e-Defter / Yevmiye / Mizan (veya ekstre çoğunluğu) üzerinden aktif şirketi otomatik tespit eder. Yanlışlıkla farklı bir şirkete ait ekstre aynı klasöre karışırsa `bank2luca` **otomatik uyarı verir** ve etkileşimli modda durdurma/yoksayma seçeneği sunar (`--dry-run` veya etkileşimsiz modda o dosya otomatik atlanır).

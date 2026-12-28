@@ -42,6 +42,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "hesabı) asla önerme.\n"
     "8. Birebir kişi ad-soyadı veya firma unvanı eşleşmiyorsa tahmini cari seçme; "
     "yalnızca ilk ad veya sadece soyad tutması yetmez, account_code değerini null döndür.\n"
+    "9. Sigorta poliçe iptal/iadesi hasar tazminatı (679.*) değildir; ilgili sigorta acentesi "
+    "carisine eşlenmelidir.\n"
     "Yalnızca geçerli JSON nesnesi döndür."
 )
 
