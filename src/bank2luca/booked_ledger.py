@@ -317,12 +317,21 @@ class BookedLedgerIndex:
     def _ingest_edefter_files(
         self,
         edefter_files: Sequence[Path],
+        journal_cache: dict[Path, list[JournalEntry]] | None = None,
     ) -> set[tuple[str, int, int]]:
         covered: set[tuple[str, int, int]] = set()
         for path in edefter_files:
-            entries = (
-                read_edefter_xml(path) if path.suffix.lower() == ".xml" else read_edefter_zip(path)
-            )
+            resolved = path.resolve()
+            if journal_cache is not None and resolved in journal_cache:
+                entries = journal_cache[resolved]
+            else:
+                entries = (
+                    read_edefter_xml(path)
+                    if path.suffix.lower() == ".xml"
+                    else read_edefter_zip(path)
+                )
+                if journal_cache is not None:
+                    journal_cache[resolved] = entries
             self.add_journal_entries(entries, source_file=path.name)
             self._record_journal_months(entries, covered)
         return covered
@@ -331,10 +340,17 @@ class BookedLedgerIndex:
         self,
         yevmiye_files: Sequence[Path],
         covered_months: set[tuple[str, int, int]],
+        journal_cache: dict[Path, list[JournalEntry]] | None = None,
     ) -> set[tuple[str, int, int]]:
         yevmiye_months: set[tuple[str, int, int]] = set()
         for path in yevmiye_files:
-            raw_entries = parse_luca_yevmiye_xlsx(path)
+            resolved = path.resolve()
+            if journal_cache is not None and resolved in journal_cache:
+                raw_entries = journal_cache[resolved]
+            else:
+                raw_entries = parse_luca_yevmiye_xlsx(path)
+                if journal_cache is not None:
+                    journal_cache[resolved] = raw_entries
             filtered = [
                 item
                 for item in raw_entries
@@ -349,11 +365,19 @@ class BookedLedgerIndex:
         self,
         muavin_files: Sequence[Path],
         covered_months: set[tuple[str, int, int]],
+        muavin_cache: dict[Path, list[BookedEntry]] | None = None,
     ) -> None:
         for muavin_path in muavin_files:
             if not muavin_path.is_file():
                 continue
-            for entry in parse_luca_muavin_xlsx(muavin_path):
+            resolved = muavin_path.resolve()
+            if muavin_cache is not None and resolved in muavin_cache:
+                parsed_entries = muavin_cache[resolved]
+            else:
+                parsed_entries = parse_luca_muavin_xlsx(muavin_path)
+                if muavin_cache is not None:
+                    muavin_cache[resolved] = parsed_entries
+            for entry in parsed_entries:
                 key = (entry.account_code.strip(), entry.entry_date.year, entry.entry_date.month)
                 if key not in covered_months:
                     self.add_entry(entry)
@@ -364,6 +388,8 @@ class BookedLedgerIndex:
         *,
         journal_files: Sequence[Path] = (),
         muavin_files: Sequence[Path] = (),
+        journal_cache: dict[Path, list[JournalEntry]] | None = None,
+        muavin_cache: dict[Path, list[BookedEntry]] | None = None,
     ) -> BookedLedgerIndex:
         """Öncelik sırasıyla (`e-Defter > Yevmiye XLSX > Muavin XLSX`) tekilleştirerek kurar."""
         index = cls()
@@ -373,9 +399,11 @@ class BookedLedgerIndex:
         yevmiye_files = [
             p for p in journal_files if p.is_file() and p.suffix.lower() in (".xlsx", ".xlsm")
         ]
-        covered_months = index._ingest_edefter_files(edefter_files)
-        covered_months |= index._ingest_yevmiye_files(yevmiye_files, covered_months)
-        index._ingest_muavin_files(muavin_files, covered_months)
+        covered_months = index._ingest_edefter_files(edefter_files, journal_cache=journal_cache)
+        covered_months |= index._ingest_yevmiye_files(
+            yevmiye_files, covered_months, journal_cache=journal_cache
+        )
+        index._ingest_muavin_files(muavin_files, covered_months, muavin_cache=muavin_cache)
         return index
 
 

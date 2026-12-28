@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -16,6 +17,8 @@ from typing import Any
 from bank2luca import __version__
 from bank2luca.safe_xml import parse_safe_xml
 from bank2luca.workspace import atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_TCMB_TIMEOUT = 5.0
 MAX_TCMB_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
@@ -129,7 +132,8 @@ class TcmbRateClient:
             return
         try:
             raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            logger.warning("TCMB önbellek dosyası okunamadı (%s): %s", self.cache_path, exc)
             return
         if not isinstance(raw, dict):
             return

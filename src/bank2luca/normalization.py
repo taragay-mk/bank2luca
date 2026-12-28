@@ -199,6 +199,22 @@ INVOICE_PHRASE_SHORTEN_RE = re.compile(
     re.IGNORECASE,
 )
 STAR_SEPARATOR_RE = re.compile(r"(?<!\*)\*(?!\*)")
+LLM_EMAIL_RE = re.compile(
+    r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+(?:\.[A-Za-z]{2,}|\s+(?:com|net|org|edu|gov|tr|io|co))\b",
+    re.IGNORECASE,
+)
+LLM_TR_MOBILE_RE = re.compile(
+    r"(?<!\d)(?:\+?90[\s\-]?)?0?5\d{2}[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}(?!\d)"
+)
+
+
+def mask_llm_pii(text: str) -> str:
+    """LLM istemlerine giden metindeki e-posta ve TR cep telefonu numaralarını maskeler."""
+    if not text:
+        return ""
+    masked = LLM_EMAIL_RE.sub("[EMAIL]", text)
+    return LLM_TR_MOBILE_RE.sub("[TEL]", masked)
+
 
 # text_safety.tr_upper ile tek kaynak üzerinden Türkçe büyük harf dönüşümü
 upper_turkish = tr_upper

@@ -17,6 +17,8 @@ import httpx
 from bank2luca.bank_registry import lookup_bank_by_code
 from bank2luca.chart import is_closed_account
 from bank2luca.models import AccountInfo, MatchDecision, StatementRow
+from bank2luca.normalization import mask_llm_pii
+from bank2luca.sanitizer import sanitize_description
 
 _PROMPT_BANK_CODES = ("0067", "0064", "0062", "0015", "0010", "0012", "0046", "0111", "0134")
 _PROMPT_BANK_EXAMPLES = ", ".join(
@@ -68,6 +70,7 @@ class OllamaConfig:
     timeout: float = 20.0
     probe_timeout: float = 1.5
     num_ctx: int = DEFAULT_OLLAMA_NUM_CTX
+    allow_remote: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,28 @@ def _is_local_ollama_url(base_url: str) -> bool:
     parsed = urlparse(base_url)
     host = (parsed.hostname or "").lower()
     return host in LOCAL_HOSTS
+
+
+def validate_ollama_url(base_url: str, *, allow_remote: bool = False) -> str:
+    """Ollama URL'sini doğrular; uzak adresler için HTTPS ve açık izin zorunludur."""
+    cleaned = base_url.strip().rstrip("/")
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        raise ValueError(f"Geçersiz Ollama adresi: {base_url!r}")
+    if host in LOCAL_HOSTS:
+        return cleaned
+    if scheme != "https":
+        raise ValueError(
+            f"Uzak Ollama adresi için https:// zorunludur (http:// reddedildi): {base_url!r}"
+        )
+    if not allow_remote:
+        raise ValueError(
+            "Uzak Ollama adresine veri göndermek için --allow-remote-llm bayrağı zorunludur: "
+            f"{base_url!r}"
+        )
+    return cleaned
 
 
 def _extract_model_names(payload: Any) -> list[str]:
@@ -156,8 +181,9 @@ def ensure_ollama_ready(
     http_client: httpx.Client | None = None,
 ) -> OllamaStatus:
     """Ollama `/api/tags` ön kontrolünü yapar; gerekirse yerel servisi başlatır."""
+    validated_url = validate_ollama_url(config.base_url, allow_remote=config.allow_remote)
     reachable, models = _probe_ollama_tags(
-        config.base_url,
+        validated_url,
         config.probe_timeout,
         client=http_client,
     )
@@ -166,12 +192,12 @@ def ensure_ollama_ready(
     if (
         not reachable
         and auto_start
-        and _is_local_ollama_url(config.base_url)
+        and _is_local_ollama_url(validated_url)
         and _start_ollama_serve()
     ):
         started_process = True
         reachable, models = _wait_for_ollama(
-            config.base_url,
+            validated_url,
             config.probe_timeout,
             wait_seconds,
             client=http_client,
@@ -282,8 +308,10 @@ class OllamaClient:
         client: httpx.Client | None = None,
         own_company_name: str = "",
         num_ctx: int = DEFAULT_OLLAMA_NUM_CTX,
+        allow_remote: bool = False,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = validate_ollama_url(base_url, allow_remote=allow_remote)
+        self.allow_remote = allow_remote
         self.model = model
         self.timeout = timeout
         self.failure_threshold = max(1, failure_threshold)
@@ -460,15 +488,25 @@ class OllamaClient:
         return decision
 
 
+def _llm_safe_description(row: StatementRow) -> str:
+    if row.sanitized_description:
+        return mask_llm_pii(row.sanitized_description)
+    masked_raw = mask_llm_pii(row.description)
+    staged = masked_raw.replace("[EMAIL]", "LLMEMAILMASK").replace("[TEL]", "LLMTELMASK")
+    cleaned = sanitize_description(staged, strip_iban=True)
+    return cleaned.replace("LLMEMAILMASK", "[EMAIL]").replace("LLMTELMASK", "[TEL]")
+
+
 def _build_suggestion_prompt(row: StatementRow, candidates: Sequence[AccountInfo]) -> str:
     candidate_lines = "\n".join(f"- {acc.code}: {acc.name}" for acc in candidates[:15])
     direction_tr = "GİRİŞ (hesaba para geldi)" if row.direction == "in" else "ÇIKIŞ (para çıktı)"
+    safe_desc = _llm_safe_description(row)
     return (
         "Aşağıdaki banka hareketi için sadece listeden tek bir uygun karşı hesap kodu seç.\n"
         f"Tarih: {row.txn_date.strftime('%d.%m.%Y')}\n"
         f"Yön: {direction_tr}\n"
         f"Tutar: {row.abs_amount} {row.currency}\n"
-        f"Açıklama: {row.sanitized_description or row.description}\n\n"
+        f"Açıklama: {safe_desc}\n\n"
         f"Aday hesaplar:\n{candidate_lines}\n\n"
         'Yanıt JSON şeması: {"account_code": "...", "confidence": 0.0-1.0, "reason": "..."}'
     )

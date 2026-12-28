@@ -404,6 +404,7 @@ def learn_from_journal_file(
     force: bool = False,
     *,
     own_company_name: str = "",
+    journal_cache: dict[Path, list[JournalEntry]] | None = None,
 ) -> dict[str, Any]:
     """e-Defter XML/ZIP veya Luca Yevmiye XLSX dosyasından hafızaya öğrenim yapar."""
     suffix = path.suffix.lower()
@@ -428,7 +429,13 @@ def learn_from_journal_file(
             "learned": 0,
         }
 
-    entries = parser(path)
+    resolved = path.resolve()
+    if journal_cache is not None and resolved in journal_cache:
+        entries = journal_cache[resolved]
+    else:
+        entries = parser(path)
+        if journal_cache is not None:
+            journal_cache[resolved] = entries
     learned = learn_from_entries(
         entries,
         memory,

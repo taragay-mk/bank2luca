@@ -808,6 +808,7 @@ def run_statement_pipeline(
     preloaded_warnings: Sequence[str] = (),
     chart: ChartOfAccounts | None = None,
     reserved_output_paths: set[Path] | None = None,
+    effective_rules_bundle: tuple[list, tuple[str, ...]] | None = None,
 ) -> PipelineResult:
     """Tek ekstreyi işler; `dry_run=True` iken diske hiçbir dosya yazmaz."""
     start_ts = time.perf_counter()
@@ -862,9 +863,12 @@ def run_statement_pipeline(
     )
     if llm_client is not None:
         llm_client.reset_stats()
-    effective_rules, local_virman_tags = load_effective_rules_and_virman_tags(
-        workspace.local_rules_path
-    )
+    if effective_rules_bundle is not None:
+        effective_rules, local_virman_tags = effective_rules_bundle
+    else:
+        effective_rules, local_virman_tags = load_effective_rules_and_virman_tags(
+            workspace.local_rules_path
+        )
     rules_engine = RulesEngine(effective_rules)
     decisions = _classify_statement_rows(
         pending_rows,

@@ -49,7 +49,9 @@ from bank2luca.llm_client import (
     DEFAULT_OLLAMA_BASE_URL,
     OllamaClient,
     OllamaConfig,
+    _is_local_ollama_url,
     ensure_ollama_ready,
+    validate_ollama_url,
 )
 from bank2luca.luca_verifier import verify_luca_workbook
 from bank2luca.luca_writer import MAX_ROWS_PER_SHEET
@@ -69,6 +71,7 @@ from bank2luca.pipeline import (
     parse_statement_file_with_warnings,
     run_statement_pipeline,
 )
+from bank2luca.rules_engine import load_effective_rules_and_virman_tags
 from bank2luca.tcmb import DEFAULT_DATE_MODE, VALID_DATE_MODES, TcmbRateClient
 from bank2luca.workspace import WorkspacePaths, init_profile_file, load_profile
 
@@ -213,6 +216,12 @@ def _require_bank_account_code(code: str | None) -> str:
 def _prepare_llm(args: argparse.Namespace, llm_config: OllamaConfig) -> str | None:
     if getattr(args, "no_llm", False):
         return None
+    validated_url = validate_ollama_url(llm_config.base_url, allow_remote=llm_config.allow_remote)
+    if not _is_local_ollama_url(validated_url):
+        console.print(
+            "[yellow]Uyarı (KVKK/GDPR):[/yellow] Uzak Ollama adresi kullanılıyor "
+            f"({validated_url}); maskelenmiş açıklama ve aday hesap adları ağa gönderilecek."
+        )
     auto_start = not getattr(args, "no_auto_start_ollama", False)
     status = ensure_ollama_ready(llm_config, auto_start=auto_start)
     if status.started_process:
@@ -229,6 +238,7 @@ def _build_ollama_config(args: argparse.Namespace) -> OllamaConfig:
     return OllamaConfig(
         base_url=getattr(args, "ollama_url", DEFAULT_OLLAMA_BASE_URL),
         model=getattr(args, "model", None) or None,
+        allow_remote=bool(getattr(args, "allow_remote_llm", False)),
     )
 
 
@@ -243,6 +253,7 @@ def _build_llm_client(args: argparse.Namespace, own_company_name: str) -> Ollama
         timeout=llm_config.timeout,
         own_company_name=own_company_name,
         num_ctx=llm_config.num_ctx,
+        allow_remote=llm_config.allow_remote,
     )
 
 
@@ -283,6 +294,7 @@ def _run_single_auto_statement(
     preloaded_rows: list | None = None,
     preloaded_warnings: tuple[str, ...] = (),
     reserved_output_paths: set[Path] | None = None,
+    effective_rules_bundle: tuple[list, tuple[str, ...]] | None = None,
 ) -> PipelineResult:
     """PWD otomatik akışında tek bir banka ekstresini algılayıp işler."""
     profile_name = profile_override or detect_statement_profile(statement_path)
@@ -317,6 +329,7 @@ def _run_single_auto_statement(
         preloaded_rows=preloaded_rows,
         preloaded_warnings=preloaded_warnings,
         reserved_output_paths=reserved_output_paths,
+        effective_rules_bundle=effective_rules_bundle,
     )
 
 
@@ -340,14 +353,17 @@ def _ingest_journals_for_auto(
     *,
     dry_run: bool,
     own_company_name: str = "",
+    sha_cache: dict[Path, str] | None = None,
+    journal_cache: dict[Path, list] | None = None,
 ) -> MemoryStore:
-    memory = MemoryStore.load(workspace.memory_path)
+    memory = MemoryStore.load(workspace.memory_path, sha_cache=sha_cache)
     for journal in discovered.journal_files:
         info = learn_from_journal_file(
             journal,
             memory,
             force=False,
             own_company_name=own_company_name,
+            journal_cache=journal_cache,
         )
         if not info["skipped"]:
             tag = "[yellow][DRY-RUN][/yellow] " if dry_run else ""
@@ -505,6 +521,7 @@ def _process_auto_statements(
     include_booked: bool,
     cross_index: CrossStatementIndex,
     parsed_cache: dict[Path, tuple[list | None, tuple[str, ...]]],
+    effective_rules_bundle: tuple[list, tuple[str, ...]] | None = None,
 ) -> tuple[list[PipelineResult], list[tuple[str, str, str]]]:
     newly_learned: list[tuple[str, str, str]] = []
     results: list[PipelineResult] = []
@@ -533,6 +550,7 @@ def _process_auto_statements(
                 preloaded_rows=cached_rows,
                 preloaded_warnings=cached_warnings,
                 reserved_output_paths=reserved_output_paths,
+                effective_rules_bundle=effective_rules_bundle,
             )
         except PdfBalanceValidationError as exc:
             console.print(f"[red]PDF Bakiye Hatası ({statement.name}):[/red] {exc}")
@@ -559,11 +577,16 @@ def _cmd_auto(args: argparse.Namespace) -> int:
         console.print("[yellow]İptal edildi.[/yellow]")
         return 1
     chart_path, chart = _load_auto_chart(workspace, discovered, dry_run=dry_run)
+    sha_cache: dict[Path, str] = {}
+    journal_cache: dict[Path, list] = {}
+    muavin_cache: dict[Path, list] = {}
     memory = _ingest_journals_for_auto(
         workspace,
         discovered,
         dry_run=dry_run,
         own_company_name=own_company_name,
+        sha_cache=sha_cache,
+        journal_cache=journal_cache,
     )
     if not active_statements:
         console.print("[yellow]Çalışma dizininde işlenecek banka ekstresi bulunamadı.[/yellow]")
@@ -580,10 +603,13 @@ def _cmd_auto(args: argparse.Namespace) -> int:
         BookedLedgerIndex.from_files(
             journal_files=discovered.journal_files,
             muavin_files=discovered.muavins,
+            journal_cache=journal_cache,
+            muavin_cache=muavin_cache,
         )
         if (discovered.journal_files or discovered.muavins)
         else None
     )
+    effective_rules_bundle = load_effective_rules_and_virman_tags(workspace.local_rules_path)
     virman_registry = IntraCompanyTransferRegistry()
     force_flag = bool(getattr(args, "force", False))
     cross_index, parsed_cache = _build_auto_cross_index(
@@ -615,6 +641,7 @@ def _cmd_auto(args: argparse.Namespace) -> int:
             include_booked=include_booked,
             cross_index=cross_index,
             parsed_cache=parsed_cache,
+            effective_rules_bundle=effective_rules_bundle,
         )
     finally:
         if llm_client is not None:
@@ -786,6 +813,21 @@ def _cmd_import(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_forget(args: argparse.Namespace) -> int:
+    workspace = WorkspacePaths.from_root(Path.cwd())
+    memory = MemoryStore.load(workspace.memory_path)
+    dry_run = bool(getattr(args, "dry_run", False))
+    stats = memory.forget(args.pattern, dry_run=dry_run)
+    if not dry_run and (stats["mappings"] or stats["bank_map"]):
+        memory.save()
+    prefix = "[yellow][DRY-RUN][/yellow] " if dry_run else ""
+    console.print(
+        f"{prefix}[green]Silinen kayıt:[/green] "
+        f"{stats['mappings']} açıklama eşleşmesi, {stats['bank_map']} banka eşleşmesi"
+    )
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     targets = [Path(p) for p in args.files]
     if not targets:
@@ -826,7 +868,12 @@ def _add_common_run_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--ollama-url",
         default=DEFAULT_OLLAMA_BASE_URL,
-        help="Ollama sunucu adresi",
+        help="Ollama sunucu adresi (uzak adresler için https:// ve --allow-remote-llm gerekir)",
+    )
+    parser.add_argument(
+        "--allow-remote-llm",
+        action="store_true",
+        help="Uzak HTTPS Ollama sunucusuna maskelenmiş veri gönderimine açık onay ver",
     )
     parser.add_argument("--model", help="Ollama model adı (boşsa /api/tags ile seçilir)")
     parser.add_argument(
@@ -898,6 +945,17 @@ def build_parser() -> argparse.ArgumentParser:
     imp_p = sub.add_parser("import", help="Hafıza JSON dosyasını içe aktar ve birleştir")
     imp_p.add_argument("input", help="Kaynak JSON yolu")
 
+    fgt_p = sub.add_parser(
+        "forget",
+        help="Hafızadan desenle eşleşen açıklama ve banka kayıtlarını sil (KVKK/GDPR)",
+    )
+    fgt_p.add_argument("pattern", help="Silinecek büyük/küçük harf duyarsız arama deseni")
+    fgt_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Diske yazmadan yalnızca silinecek kayıt sayısını göster",
+    )
+
     ver_p = sub.add_parser(
         "verify",
         help="Luca MMP 14 sütunlu (A:N) fiş XLSX çıktılarını salt-okunur doğrula",
@@ -928,6 +986,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "profile-init": _cmd_profile_init,
         "export": _cmd_export,
         "import": _cmd_import,
+        "forget": _cmd_forget,
         "verify": _cmd_verify,
     }
     handler = handlers[args.command]

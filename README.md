@@ -56,6 +56,10 @@ uv run bank2luca profile-init ozel_banka --base standard -b 102.XX.XXX
 uv run bank2luca export hafiza_yedek.json
 uv run bank2luca import hafiza_yedek.json
 
+# Hafızadan desenle eşleşen açıklama ve banka kayıtlarını sil (KVKK/GDPR)
+uv run bank2luca forget "ornek firma" --dry-run
+uv run bank2luca forget "ornek firma"
+
 # Luca'ya aktarmadan önce fiş XLSX çıktılarını salt-okunur doğrula (boşsa output/*_luca*.xlsx)
 uv run bank2luca verify
 uv run bank2luca verify output/20261228_ekstre_luca_fis.xlsx --max-rows 400
@@ -72,7 +76,8 @@ uv run bank2luca verify output/20261228_ekstre_luca_fis.xlsx --max-rows 400
 | `--include-booked` | Güncel defterde kayıtlı görünen banka hareketlerini de işler |
 | `--no-llm` | Ollama LLM öneri katmanını kapatır |
 | `--no-auto-start-ollama` | Ollama kapalıysa arka planda otomatik `ollama serve` başlatmaz |
-| `--ollama-url` / `--model` | Ollama adresi ve model adı (boşsa `/api/tags` üzerinden seçilir) |
+| `--ollama-url` / `--model` | Ollama adresi ve model adı (`http://` yalnızca loopback: `127.0.0.1`, `localhost`, `::1`; uzak adreslerde `https://` zorunlu) |
+| `--allow-remote-llm` | Uzak `https://` Ollama adresine maskelenmiş açıklama ve aday hesap adları gönderimine açık onay verir |
 | `--no-tcmb` | TCMB kur sorgusunu kapatır (tam offline mod) |
 | `--tcmb-date-mode` | `prev-business-day` (varsayılan) veya `same-day` |
 

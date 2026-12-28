@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import tomllib
 from dataclasses import dataclass
@@ -117,6 +118,8 @@ def atomic_write_text(target: Path, content: str, *, encoding: str = "utf-8") ->
         ) as handle:
             tmp_path = Path(handle.name)
             handle.write(content)
+        if os.name == "posix":
+            os.chmod(tmp_path, 0o600)
         tmp_path.replace(target)
     except BaseException:
         if tmp_path is not None:
