@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from bank2luca.bank_registry import find_bank_keys_in_text, strip_intermediary_bank_names
 from bank2luca.chart import ChartOfAccounts, is_closed_account
 from bank2luca.models import MatchDecision, StatementRow
@@ -18,6 +20,7 @@ from bank2luca.rules_engine import (
 )
 from bank2luca.tabular import fold_turkish
 
+_REPO_WORD_RE = re.compile(r"\brepo\b")
 CARI_STRICT_PREFIXES = (
     "120",
     "320",
@@ -142,7 +145,10 @@ def _violates_semantic_llm_guard(
     if (
         row.direction == "in"
         and code.startswith("780")
-        and any(w in desc_low for w in ("faiz", "temdit", "vadeli", "repo"))
+        and (
+            any(w in desc_low for w in ("faiz", "temdit", "vadeli"))
+            or ("antrepo" not in desc_low and _REPO_WORD_RE.search(desc_low) is not None)
+        )
     ):
         return True
     if (

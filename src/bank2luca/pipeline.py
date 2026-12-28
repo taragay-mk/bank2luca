@@ -296,26 +296,24 @@ def _apply_fx_decision_rules(
         review_required = True
         reason = _append_note(reason, "Döviz alım/satım — karşı ekstre ile çift kayıt kontrolü")
     elif len(chart) > 0 and decision.source != "unmatched" and code != UNMATCHED_FALLBACK_CODE:
-        own_curr, own_explicit = chart.account_currency(code)
         is_cari = code.startswith(("120", "320", "335", "336", "159", "340", "195"))
-        if not (own_explicit and own_curr == curr):
-            sibling = chart.find_fx_sibling_account(code, curr)
-            if sibling is not None:
-                code = sibling.code
-                acc_name = sibling.name
-                reason = _append_note(reason, f"Dövizli cari alt hesaba yönlendirildi ({curr})")
-            elif is_cari:
-                code = UNMATCHED_FALLBACK_CODE
-                acc_name = ""
-                review_required = True
-                reason = _append_note(
-                    reason,
-                    f"İlgili dövizde ({curr}) cari alt hesap bulunamadı — "
-                    "TRY cariye otomatik aktarılmadı (Dövizli cari alt hesap bulunamadı)",
-                )
-            else:
-                review_required = True
-                reason = _append_note(reason, "Dövizli cari alt hesap bulunamadı")
+        if is_cari:
+            own_curr, own_explicit = chart.account_currency(code)
+            if not (own_explicit and own_curr == curr):
+                sibling = chart.find_fx_sibling_account(code, curr)
+                if sibling is not None:
+                    code = sibling.code
+                    acc_name = sibling.name
+                    reason = _append_note(reason, f"Dövizli cari alt hesaba yönlendirildi ({curr})")
+                else:
+                    code = UNMATCHED_FALLBACK_CODE
+                    acc_name = ""
+                    review_required = True
+                    reason = _append_note(
+                        reason,
+                        f"İlgili dövizde ({curr}) cari alt hesap bulunamadı — "
+                        "TRY cariye otomatik aktarılmadı (Dövizli cari alt hesap bulunamadı)",
+                    )
 
     has_rate = row.exchange_rate is not None and row.exchange_rate > 0
     has_tl = fx_swap and row.tl_amount is not None and row.tl_amount > 0

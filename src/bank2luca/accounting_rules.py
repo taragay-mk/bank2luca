@@ -114,7 +114,16 @@ POS_COLLECTION_KEYWORDS = (
 )
 
 
-INTEREST_INCOME_KEYWORDS = ("faiz", "temdit", "vadeli", "repo", "nemalandirma", "getiri")
+INTEREST_INCOME_KEYWORDS = ("faiz", "temdit", "vadeli", "nemalandirma", "getiri")
+_INTEREST_REPO_RE = re.compile(r"\brepo\b")
+
+
+def _matches_interest_income_text(folded: str) -> bool:
+    if any(kw in folded for kw in INTEREST_INCOME_KEYWORDS):
+        return True
+    if "antrepo" in folded:
+        return False
+    return _INTEREST_REPO_RE.search(folded) is not None
 
 
 WITHHOLDING_KEYWORDS = ("stopaj", "gv stopaj", "gelir vergisi", "fon kesintisi", "vergi")
@@ -194,7 +203,12 @@ def match_generic_accounting_rule(
         return td_dec
 
     # 5c: Maskeli kredi kartı ödemeleri -> açık 309.* / 329.* / 300.* / 336.*
-    card_dec = _match_masked_card_payment(row, raw_text, chart)
+    card_dec = _match_masked_card_payment(
+        row,
+        raw_text,
+        chart,
+        bank_account_code=bank_account_code,
+    )
     if card_dec is not None:
         return card_dec
 
@@ -446,6 +460,8 @@ def _match_masked_card_payment(
     row: StatementRow,
     raw_text: str,
     chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
 ) -> MatchDecision | None:
     if row.direction != "out":
         return None
@@ -470,7 +486,9 @@ def _match_masked_card_payment(
             review_required=False,
             rule_id="masked_card_payment",
         )
-    bank_hints = find_bank_keys_in_text(raw_text)
+    bank_hints = find_bank_keys_in_text(raw_text) or (
+        chart.detect_account_bank_keys(bank_account_code) if bank_account_code else set()
+    )
     by_card_bank = [
         acc
         for acc in candidates
@@ -487,6 +505,22 @@ def _match_masked_card_payment(
             review_required=True,
             rule_id="masked_card_payment",
         )
+    if bank_hints:
+        by_309_bank = [
+            acc
+            for acc in chart.leaf_accounts("309")
+            if account_matches_bank_keys(f"{acc.code} {acc.name}", bank_hints)
+        ]
+        if len(by_309_bank) == 1:
+            return MatchDecision(
+                account_code=by_309_bank[0].code,
+                account_name=by_309_bank[0].name,
+                source="rule",
+                confidence=0.84,
+                reason=f"Kredi kartı ödemesi (bankanın tekil 309.* hesabı, {last4})",
+                review_required=True,
+                rule_id="masked_card_payment",
+            )
     return None
 
 
@@ -498,7 +532,7 @@ def _match_interest_and_tax(
     bank_account_code: str = "",
     memory: MemoryStore | None = None,
 ) -> MatchDecision | None:
-    if row.direction == "in" and any(kw in folded for kw in INTEREST_INCOME_KEYWORDS):
+    if row.direction == "in" and _matches_interest_income_text(folded):
         acc = pick_interest_income_642_account(
             chart,
             bank_account_code=bank_account_code,

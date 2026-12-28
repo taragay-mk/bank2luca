@@ -221,3 +221,91 @@ def test_icra_369_permit_770_insurance_not_sgk_and_340_llm_guard() -> None:
     )
     sgk_dec = engine.match(row_sgk, chart=chart)
     assert sgk_dec is not None and sgk_dec.rule_id == "sgk_odeme"
+
+
+def test_antrepo_not_repo_102_fx_no_cari_warning_corporate_card_and_utility_bill() -> None:
+    from bank2luca.pipeline import _apply_fx_decision_rules
+
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="642.01.0001", name="Banka Faiz Gelirleri", currency="TRY"),
+            AccountInfo(code="102.02.0001", name="Anadolubank TRY", currency="TRY"),
+            AccountInfo(
+                code="102.06.0002",
+                name="Alternatifbank TRY",
+                currency="TRY",
+                currency_explicit=True,
+            ),
+            AccountInfo(code="309.01.0006", name="Anadolubank Corporate ***0015", currency="TRY"),
+            AccountInfo(
+                code="320.1111111111", name="Ornektelekom Satis ve Dijital A.S.", currency="TRY"
+            ),
+            AccountInfo(
+                code="320.2222222222", name="Ornektelekom Iletisim Hizmetleri A.S.", currency="TRY"
+            ),
+        ]
+    )
+
+    # 1) "antrepo" içinde "repo" geçtiği için 642.* faiz geliri kuralı tetiklenmez
+    row_antrepo = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 6, 11),
+        description="antrepo kira / ORNEK GIDA",
+        amount=Decimal("36500.00"),
+        direction="in",
+        currency="USD",
+    )
+    assert match_generic_accounting_rule(row_antrepo, chart) is None
+
+    # Gerçek standalone repo faiz hala çalışır
+    row_repo = StatementRow(
+        row_index=2,
+        txn_date=date(2026, 6, 11),
+        description="gecelik repo getirisi",
+        amount=Decimal("1200.00"),
+        direction="in",
+        currency="TRY",
+    )
+    repo_dec = match_generic_accounting_rule(row_repo, chart)
+    assert repo_dec is not None and repo_dec.account_code == "642.01.0001"
+
+    # 2) 102.* USD virman satırında "Dövizli cari alt hesap bulunamadı" uyarısı eklenmez
+    row_fx_virman = StatementRow(
+        row_index=3,
+        txn_date=date(2026, 9, 14),
+        description="Sirket ici virman",
+        amount=Decimal("-10000.00"),
+        direction="out",
+        currency="USD",
+        exchange_rate=Decimal("48.00"),
+    )
+    virman_dec = MatchDecision(
+        account_code="102.06.0002",
+        account_name="OtherBank TRY",
+        source="rule",
+        confidence=0.95,
+        reason="Şirket içi virman (IBAN eşleşmesi)",
+        rule_id="self_company_virman",
+    )
+    applied = _apply_fx_decision_rules(row_fx_virman, virman_dec, chart)
+    assert applied.account_code == "102.06.0002"
+    assert "Dövizli cari alt hesap bulunamadı" not in applied.reason
+
+    # 3) Banka adı açıklamada olmasa bile bank_account_code üzerinden tekil 309.* Corporate bulunur
+    row_card = StatementRow(
+        row_index=4,
+        txn_date=date(2026, 4, 30),
+        description="DİĞR 9792********6321 26/04/30 00 D.BED.",
+        amount=Decimal("-500000.00"),
+        direction="out",
+        currency="TRY",
+    )
+    card_dec = match_generic_accounting_rule(row_card, chart, bank_account_code="102.02.0001")
+    assert card_dec is not None and card_dec.account_code == "309.01.0006"
+
+    # 4) Fatura tahsilatında aynı markalı 2 cariden "İletişim" olan seçilir
+    bill_dec = chart.match_counterpart(
+        "ORNEKTELEKOM Fatura Tahsilatı",
+        direction="out",
+    )
+    assert bill_dec is not None and bill_dec.account_code == "320.2222222222"
