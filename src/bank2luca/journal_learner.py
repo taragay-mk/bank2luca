@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -16,7 +15,7 @@ from typing import Any
 
 from bank2luca.memory import MemoryStore
 from bank2luca.models import JournalEntry
-from bank2luca.safe_xml import parse_safe_xml, read_zip_member_capped
+from bank2luca.safe_xml import iter_zip_xml_members, parse_safe_xml
 from bank2luca.tabular import (
     find_header_row,
     map_header_indices,
@@ -160,48 +159,21 @@ def read_edefter_xml(path: Path) -> list[JournalEntry]:
 parse_edefter_xml = read_edefter_xml
 
 
-def _read_yevmiye_from_zipfile(zf: zipfile.ZipFile, *, depth: int = 0) -> list[JournalEntry]:
-    entries: list[JournalEntry] = []
-    for info in zf.infolist():
-        if info.is_dir():
-            continue
-        lower_name = info.filename.lower()
-        if lower_name.endswith(".xml"):
-            entries.extend(_read_xml_member(zf, info))
-        elif depth == 0 and lower_name.endswith(".zip"):
-            entries.extend(_read_nested_zip_member(zf, info))
-    return entries
-
-
-def _read_xml_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> list[JournalEntry]:
-    try:
-        data = read_zip_member_capped(zf, info)
-    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError, zlib.error, NotImplementedError):
-        return []
-    if not is_yevmiye_xml_member(info.filename, data[:8192]):
-        return []
-    try:
-        return read_edefter_xml_bytes(data)
-    except ET.ParseError:
-        return []
-
-
-def _read_nested_zip_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> list[JournalEntry]:
-    try:
-        nested_bytes = read_zip_member_capped(zf, info)
-        with zipfile.ZipFile(io.BytesIO(nested_bytes)) as nested_zf:
-            return _read_yevmiye_from_zipfile(nested_zf, depth=1)
-    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError, zlib.error, NotImplementedError):
-        return []
-
-
 def read_edefter_zip(zip_path: Path) -> list[JournalEntry]:
     """ZIP içindeki GİB e-Defter Yevmiye XML'lerini diske açmadan bellekten okur."""
+    entries: list[JournalEntry] = []
     try:
         with zipfile.ZipFile(zip_path) as zf:
-            return _read_yevmiye_from_zipfile(zf, depth=0)
+            for filename, data in iter_zip_xml_members(zf, max_depth=1):
+                if not is_yevmiye_xml_member(filename, data[:8192]):
+                    continue
+                try:
+                    entries.extend(read_edefter_xml_bytes(data))
+                except ET.ParseError:
+                    continue
     except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, NotImplementedError):
         return []
+    return entries
 
 
 def _parse_xml_detail(detail: ET.Element, fallback_comment: str) -> dict[str, Any]:

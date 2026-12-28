@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from functools import lru_cache
 
 from bank2luca.bank_registry import account_matches_bank_keys, find_bank_keys_in_text
 from bank2luca.chart import ChartOfAccounts, is_closed_account
@@ -12,6 +13,7 @@ from bank2luca.models import TWO_DP, AccountInfo, StatementRow
 from bank2luca.tabular import fold_turkish
 
 AKPOS_KS_RE = re.compile(r"\bKS\s*:\s*([0-9][0-9.,]*)\s*(?:TL|TRY)?\b", re.IGNORECASE)
+_UCRET_WORD_RE = re.compile(r"\bucret(?:i|leri|ler)?\b")
 
 
 FORBIDDEN_770_PERSONNEL_WORDS = (
@@ -35,7 +37,7 @@ def is_forbidden_personnel_770(name: str) -> bool:
     folded = fold_turkish(name or "")
     if any(word in folded for word in FORBIDDEN_770_PERSONNEL_WORDS):
         return True
-    has_ucret = re.search(r"\bucret(?:i|leri|ler)?\b", folded) is not None
+    has_ucret = _UCRET_WORD_RE.search(folded) is not None
     has_bank_word = any(word in folded for word in BANK_FEE_770_WORDS)
     return has_ucret and not has_bank_word
 
@@ -185,8 +187,13 @@ def pick_interest_income_642_account(
     )
 
 
+@lru_cache(maxsize=256)
+def _word_boundary_re(word: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])")
+
+
 def _word_present(word: str, folded: str) -> bool:
-    return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", folded) is not None
+    return _word_boundary_re(word).search(folded) is not None
 
 
 def _pick_salary_candidate_pool(leaves: list[AccountInfo], folded: str) -> list[AccountInfo]:

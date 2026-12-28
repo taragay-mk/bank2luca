@@ -12,6 +12,8 @@ from bank2luca.normalization import normalize_iban
 from bank2luca.tabular import fold_turkish
 
 MULTI_SPACE_RE = re.compile(r"\s+")
+_SEP_PUNCT_RE = re.compile(r"[\-_/.,]+")
+_LEGAL_SUFFIX_RE = re.compile(r"\b(?:a\.?s\.?|t\.?a\.?o\.?|t\.?a\.?s\.?)\b")
 # Türkçe karakterlere duyarsız harf sınıfı eşlemesi (aracı banka adı soyma için)
 _TR_CHAR_CLASSES = MappingProxyType(
     {
@@ -120,7 +122,7 @@ def find_banks_in_text(text: str) -> list[BankInfo]:
     """Metinde geçen TCMB bankalarını eşleşen takma adlara göre (katılım öncelikli) döndürür."""
     if not text:
         return []
-    folded = fold_turkish(re.sub(r"[\-_/.,]+", " ", text))
+    folded = fold_turkish(_SEP_PUNCT_RE.sub(" ", text))
     if not folded:
         return []
     matched: list[BankInfo] = []
@@ -169,9 +171,7 @@ def _intermediary_bank_regex() -> re.Pattern[str]:
     banks, _ = _load_registry()
     aliases: set[str] = set()
     for info in banks:
-        folded_name = fold_turkish(
-            re.sub(r"\b(?:a\.?s\.?|t\.?a\.?o\.?|t\.?a\.?s\.?)\b", "", info.name)
-        )
+        folded_name = fold_turkish(_LEGAL_SUFFIX_RE.sub("", info.name))
         cleaned_name = MULTI_SPACE_RE.sub(" ", folded_name.replace(".", " ")).strip()
         if len(cleaned_name) >= 5:
             aliases.add(cleaned_name)

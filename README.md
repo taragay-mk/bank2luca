@@ -79,6 +79,7 @@ uv run bank2luca import hafiza_yedek.json
 | `tabular.py` | Tarih, Türkçe `Decimal`, `safe_cell`, CSV (`utf-8-sig`/`cp1254` + mojibake) ve XLSX okuma |
 | `models.py` | Veri modelleri ve `UNMATCHED_FALLBACK_CODE` (`999.99.999`) |
 | `sanitizer.py` | Açıklama ön temizliği, gönderen/alıcı ve karşı taraf çıkarımı, FX detay ve şablonlu etiket |
+| `statement_parser.py` | Ekstre CSV/XLSX/PDF ayrıştırma, B/A yön çözümleme ve döviz geri-dönüş (fallback) |
 | `virman_rules.py` | Alıcı=gönderici şirket içi `102↔102` virman, TCMB banka kodu ve döviz alım/satım kuralları |
 | `virman_index.py` | İki turlu çapraz ekstre/defter virman indeksi ve mükerrer kayıt takibi |
 | `reversal_pairs.py` | Aynı tarih/tutarlı ters işlem ve iade çifti ön-elemesi |
@@ -98,6 +99,7 @@ uv run bank2luca import hafiza_yedek.json
 | `luca_writer.py` | 14 sütun (A:N) `MF` fiş yazıcı (400 satır sınırı, döviz/AKPOS) ve `Inceleme_Raporu` |
 | `workspace.py` | Çalışma dizini yolları ve profil yönetimi |
 | `pipeline.py` | İki turlu çapraz virman, ters işlem/iade çiftleri, post-LLM güvenlik ve kalite alarmı |
+| `cli_render.py` | Rich tablo, özet, keşif, kalite alarmı ve yeni `102` eşleştirme çıktı yardımcıları |
 | `cli.py` | Parametresiz PWD akışı, alt komutlar ve genel performans özeti |
 
 ## Geliştirme ve Test
