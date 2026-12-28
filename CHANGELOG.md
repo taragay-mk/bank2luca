@@ -2,6 +2,18 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.2] - 2026-12-28
+
+### Fixed
+- Reject LLM suggestions in `llm_guards.validate_post_llm_decision()` when `bank_account_code` is set and matches `decision.account_code.strip()`, preventing a `102.*` bank account from posting opposite itself; extracted `_is_invalid_target_account()` to keep `C901 <= 10` (#27).
+- Add partner current-account prefixes `131`, `331`, and `431` to `chart.COUNTERPART_PREFIXES` for deterministic 0-LLM `CHART` matching (#27).
+- Add professional title prefixes `av`, `dr`, `smmm`, and `ymm` to `normalization.COMPANY_STOP_WORDS` so accounts like `Av.Ali Yılmaz` match descriptions without failing the lead-token check (#27).
+
+### Documentation & Maintenance
+- Add multi-company isolation (`1 folder = 1 company`) guide and synthetic `rules/local_rules.toml` example to `docs/PORTABILITY.md` and `README.md` (#25).
+- Add CI, Release, Python 3.11–3.13, and MIT license badges to `README.md` (#26).
+- Bump GitHub Actions `actions/checkout` and `astral-sh/setup-uv` to v7 (#16, #17).
+
 ## [0.6.1] - 2026-12-28
 
 ### Fixed & Improved
