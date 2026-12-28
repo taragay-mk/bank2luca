@@ -67,6 +67,10 @@ uv run bank2luca import hafiza_yedek.json
 | `--no-tcmb` | TCMB kur sorgusunu kapatır (tam offline mod) |
 | `--tcmb-date-mode` | `prev-business-day` (varsayılan) veya `same-day` |
 
+### Çoklu Şirket ve Yerel Kurallar (`rules/local_rules.toml`)
+
+Her şirket için ayrı bir çalışma klasörü (`PWD`) kullanın; `data/memory.json`, `data/accounts_cache.json`, `output/` ve opsiyonel `rules/local_rules.toml` dosyaları tamamen klasör bazlı izole edilir. Yerel `rules/local_rules.toml` dosyasında `[virman]` → `tags = ["VRMN"]` ile şirkete özel tam-kelime virman etiketi tanımlayabilir veya aynı `id` ile varsayılan kuralları ezebilirsiniz. Farklı şirkete ait bir ekstre yanlışlıkla aynı klasöre karışırsa otomatik uyarı verilir. Ayrıntılar ve örnek dizin ağacı için [docs/PORTABILITY.md](docs/PORTABILITY.md#6-çoklu-şirket-kullanımı-1-klasör--1-şirket-izolasyonu) bölümüne bakın.
+
 ## Mimari Katmanlar (`src/bank2luca/`)
 
 | Modül | Görev |
