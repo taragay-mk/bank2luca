@@ -1,6 +1,6 @@
-# `bank2luca` — Technical Architecture Briefing (`v0.6.10`)
+# `bank2luca` — Technical Architecture Briefing (`v0.6.13`)
 
-> Snapshot generated from commit `54cb50b` (`v0.6.10`, 2026-12-28).
+> Snapshot generated from commit `02d63f7` (`v0.6.13`, 2026-12-29).
 
 ## 1. Executive Summary
 
@@ -11,7 +11,7 @@
 | **Runtime dependencies** | 4 only: `openpyxl>=3.1`, `httpx>=0.27`, `rich>=13.7`, `pdfplumber>=0.11` (**zero `pandas`**) |
 | **Production code** | **32 `.py` modules** · **13,976 raw lines** (**12,433 SLOC**) in [`src/bank2luca/`](../src/bank2luca/) |
 | **Embedded assets** | **11 TOML files** · **720 lines** (9 bank profiles, `default_rules.toml`, 70-bank TCMB 2026 registry) |
-| **Test suite** | **34 `.py` files** · **10,490 lines** + **5 golden JSON snapshots** (478 lines) · **229 tests / 90% line coverage** |
+| **Test suite** | **34 `.py` files** · **10,490 lines** + **5 golden JSON snapshots** (478 lines) · **229 tests / 91% line coverage** |
 | **Docs & config** | ~1,864 lines (`docs/index.html`: 1,233; `CHANGELOG.md`: 195; `README.md`: 165; `PORTABILITY.md`: 119; config/CI: 152) |
 | **Dependency graph** | Strict DAG (**0 circular imports**); McCabe complexity hard-locked at **`C901 <= 10`** in [`pyproject.toml`](../pyproject.toml) |
 | **Arithmetic model** | Exact `Decimal` (`TWO_DP = 0.01`, `ROUND_HALF_UP`); zero floating-point money calculations |

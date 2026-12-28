@@ -611,7 +611,7 @@
         <a href="#guvenlik">Güvenlik</a>
       </nav>
       <div class="nav-actions">
-        <a class="btn btn-outline" href="https://github.com/taragay-mk/bank2luca/releases/latest" target="_blank" rel="noopener">v0.6.10</a>
+        <a class="btn btn-outline" href="https://github.com/taragay-mk/bank2luca/releases/latest" target="_blank" rel="noopener">v0.6.13</a>
         <a class="btn btn-primary" href="https://github.com/taragay-mk/bank2luca" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
@@ -622,7 +622,7 @@
       <div>
         <div class="eyebrow">
           <span class="eyebrow-dot"></span>
-          <span>Açık Kaynak Python CLI · MIT Lisansı · v0.6.10</span>
+          <span>Açık Kaynak Python CLI · MIT Lisansı · v0.6.13</span>
         </div>
         <h1>Banka Ekstresinden Luca MMP Muhasebe Fişine, Tek Komutla.</h1>
         <p class="hero-sub">
@@ -688,7 +688,7 @@
         <div class="stat-lbl">Runtime Bağımlılığı (0 pandas)</div>
       </div>
       <div class="stat-item">
-        <div class="stat-val">219 / 90%</div>
+        <div class="stat-val">229 / 91%</div>
         <div class="stat-lbl">Test (Golden E2E Dahil) &amp; Kapsam</div>
       </div>
     </div>
@@ -754,11 +754,12 @@
             <div class="layer-sub">booked · reversal_pair</div>
           </div>
           <div class="layer-desc">
-            Çok sayfalı <code>e-Defter &gt; Luca Yevmiye &gt; 102 Muavin</code> önceliğiyle her
-            <code>102.*</code> hesabı için <strong>(hesap, tarih, yön, tutar)</strong> bazında
-            1-1 tüketimli ön-filtre uygular. Yürüyen bakiye sürekliliği ve satır anomalilerini
-            uyarı olarak raporlar; döviz uyumlu ters işlem çiftlerini ve kayıtlı satırları eler
-            (<code>--include-booked</code> ile ön-eleme kapatılabilir).
+            Çok sayfalı <code>e-Defter &gt; Luca Yevmiye &gt; 102 Muavin</code> ve token-bilinçli
+            tekilleştirilmiş önceki <code>output/*_luca*.xlsx</code> çıktıları üzerinde
+            <strong>(hesap, tarih, yön, tutar)</strong> bazında 1-1 ön-filtre <strong>ilk</strong>
+            çalışır; ardından <code>±1 gün</code> döviz uyumlu ters işlem çiftleri elenir.
+            Eşleşmeyen / belirsiz kalan defter çakışmaları <code>review_required</code> ile
+            <code>İnceleme</code> toplamına eklenir (<code>--include-booked</code> ön-elemeyi kapatır).
           </div>
           <span class="badge b-info">0 LLM · Ön-Eleme</span>
         </div>
@@ -874,10 +875,10 @@
           <div class="card-icon">D</div>
           <h3>Luca MMP Çıktı &amp; <code>verify</code> Doğrulayıcı</h3>
           <p>
-            <code>MF</code> belge türlü, borç/alacak dengesi doğrulanmış, sayfa başı en fazla
-            <strong>400 satırlık</strong> (çok satırlı <code>AKPOS</code> fişlerini bölmeden)
-            <code>*_luca_*.xlsx</code> fişi ve <code>*_inceleme_*.xlsx</code> raporu üretir.
-            Alt klasör dosya adı çakışmaları ayrıştırılır; salt-okunur
+            <code>MF</code> belge türlü, deterministik <code>BNK-YYYYMMDD-&lt;6-hex&gt;</code>
+            fiş numaralı, sayfa başı en fazla <strong>400 satırlık</strong> (çok satırlı
+            <code>AKPOS</code> fişlerini bölmeden) <code>*_luca_*.xlsx</code> fişi ve
+            <code>*_inceleme_*.xlsx</code> raporu üretir. Salt-okunur
             <code>bank2luca verify</code> ile aktarım öncesi tüm fişler denetlenir.
           </p>
         </div>
@@ -1162,7 +1163,7 @@ review_required = false</pre>
             Sıfır <code>pandas</code>, yalnızca 4 bağımlılık (<code>Decimal</code> hesap),
             Ubuntu (Python 3.11–3.13) + Windows 11 matrisinde CI, <code>C901 &lt;= 10</code>,
             golden E2E (<code>420</code> satır <code>AKPOS</code> dahil) ve
-            <strong>219 test / %90 kapsam</strong>.
+            <strong>229 test / %91 kapsam</strong>.
           </p>
         </div>
       </div>
@@ -1172,7 +1173,7 @@ review_required = false</pre>
   <footer>
     <div class="container footer-inner">
       <div>
-        <strong>bank2luca</strong> v0.6.10 · MIT Lisansı · Copyright &copy; 2026 Ahmetcan Tekince
+        <strong>bank2luca</strong> v0.6.13 · MIT Lisansı · Copyright &copy; 2026 Ahmetcan Tekince
       </div>
       <div style="display:flex; gap:18px; flex-wrap:wrap;">
         <a href="architecture.html">Mimari Özeti</a>
