@@ -1,5 +1,10 @@
 # bank2luca
 
+[![CI](https://github.com/taragay-mk/bank2luca/actions/workflows/ci.yml/badge.svg)](https://github.com/taragay-mk/bank2luca/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/taragay-mk/bank2luca)](https://github.com/taragay-mk/bank2luca/releases/latest)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 Türkiye bankalarına ait hesap ekstrelerini (CSV / XLSX / dijital PDF), **Luca MMP** ile uyumlu **14 sütunlu (A:N) MF mahsup fişi** Excel dosyalarına dönüştüren CLI aracı.
 
 - **Sıfır `pandas` bağımlılığı** — yalnızca `openpyxl`, `httpx`, `rich`, `pdfplumber` ve Python 3.11+ standart kütüphanesi.
