@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from functools import lru_cache
 
 from bank2luca.bank_registry import (
     account_matches_bank_keys,
@@ -187,30 +189,30 @@ def _has_third_party_text_tokens(text: str, own_company_name: str) -> bool:
     return len(tokens) >= 2
 
 
-def is_self_company_virman_text(
-    text: str,
-    own_company_name: str,
-    counterparty: str = "",
-    *,
-    chart: ChartOfAccounts | None = None,
-    is_self_parties: bool | None = None,
-) -> bool:
-    """Gönderen ve alıcı aynı/kendi şirketimizse veya kanıtlı virman sinyali varsa True."""
-    if MASKED_CARD_VIRMAN_RE.search(text or ""):
+_ICRA_OFFICE_PHRASES = ("icra dairesi", "icra mudurlugu")
+
+
+def _has_icra_office_signal(text: str) -> bool:
+    folded = fold_turkish(text or "")
+    return any(phrase in folded for phrase in _ICRA_OFFICE_PHRASES)
+
+
+@lru_cache(maxsize=256)
+def _virman_tag_re(tag: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![a-z0-9]){re.escape(tag)}(?![a-z0-9])")
+
+
+def _has_local_virman_tag(text: str, local_virman_tags: Sequence[str]) -> bool:
+    if not local_virman_tags:
         return False
-    # Alıcı ve gönderici ikisi de işlenen şirket ise açıklama içeriği önemsizdir.
-    if is_self_parties is None:
-        is_self_parties = bool(
-            own_company_name and is_same_company_sender_and_receiver(text, own_company_name)
-        )
-    if is_self_parties:
-        return True
-    if _has_virman_exclusion(text):
-        return False
-    if _has_third_party_iban(text, chart):
-        return False
-    if _has_explicit_virman_keyword(text):
-        return True
+    folded = fold_turkish(text or "")
+    return any(
+        tag and _virman_tag_re(fold_turkish(tag)).search(folded) is not None
+        for tag in local_virman_tags
+    )
+
+
+def _matches_own_company_text(text: str, own_company_name: str, counterparty: str) -> bool:
     if not own_company_name:
         return False
     own_tokens = extract_core_company_tokens(own_company_name)
@@ -224,6 +226,32 @@ def is_self_company_virman_text(
         if cp_tokens and len(cp_tokens & own_tokens) / len(cp_tokens) < 0.75:
             return False
     return not _has_third_party_text_tokens(text, own_company_name)
+
+
+def is_self_company_virman_text(
+    text: str,
+    own_company_name: str,
+    counterparty: str = "",
+    *,
+    chart: ChartOfAccounts | None = None,
+    is_self_parties: bool | None = None,
+    local_virman_tags: Sequence[str] = (),
+) -> bool:
+    """Gönderen ve alıcı aynı/kendi şirketimizse veya kanıtlı virman sinyali varsa True."""
+    if MASKED_CARD_VIRMAN_RE.search(text or "") or _has_icra_office_signal(text):
+        return False
+    # Alıcı ve gönderici ikisi de işlenen şirket ise açıklama içeriği önemsizdir.
+    if is_self_parties is None:
+        is_self_parties = bool(
+            own_company_name and is_same_company_sender_and_receiver(text, own_company_name)
+        )
+    if is_self_parties:
+        return True
+    if _has_virman_exclusion(text) or _has_third_party_iban(text, chart):
+        return False
+    if _has_explicit_virman_keyword(text) or _has_local_virman_tag(text, local_virman_tags):
+        return True
+    return _matches_own_company_text(text, own_company_name, counterparty)
 
 
 def _has_foreign_counterparty(counterparty: str, own_company_name: str) -> bool:
@@ -303,30 +331,13 @@ def _pick_102_by_account_suffix(
     return None
 
 
-def match_self_company_virman(
+def _confirm_virman_by_evidence(
     row: StatementRow,
     chart: ChartOfAccounts,
-    *,
-    own_company_name: str = "",
-    bank_account_code: str = "",
-    opposite_102_code: str | None = None,
+    open_102: list[AccountInfo],
+    bank_account_code: str,
+    opposite_102_code: str | None,
 ) -> MatchDecision | None:
-    """Yalnızca kanıtlı (a/b/c) şirket içi virmanları deterministik `102.*` olarak çözer."""
-    if MASKED_CARD_VIRMAN_RE.search(row.description or ""):
-        return None
-    both_self_parties = bool(
-        own_company_name and is_same_company_sender_and_receiver(row.description, own_company_name)
-    )
-    if not both_self_parties and (
-        _has_virman_exclusion(row.description) or _has_third_party_iban(row.description, chart)
-    ):
-        return None
-
-    target_curr = (row.currency or "TRY").upper()
-    open_102 = [a for a in chart.leaf_accounts("102") if a.code != bank_account_code]
-
-    # (a) Karşı 102.* ekstresi veya booked_ledger'dan aynı tarih/tutar zıt yönlü kanıt
-    #     (gürültülü counterparty alanı kanıtlı eşleşmeyi engellemez)
     if (
         opposite_102_code
         and opposite_102_code != bank_account_code
@@ -341,8 +352,6 @@ def match_self_company_virman(
             review_required=False,
             rule_id="self_company_virman",
         )
-
-    # (b1) Açıklamada kendi başka 102.* IBAN'ımız açıkça (aynı banka + >=4 hane) eşleşiyorsa
     for iban in extract_ibans(row.description):
         hit = _match_own_102_by_iban(iban, chart, open_102)
         if hit is not None and hit.code != bank_account_code:
@@ -355,16 +364,52 @@ def match_self_company_virman(
                 review_required=False,
                 rule_id="self_company_virman",
             )
+    return None
+
+
+def match_self_company_virman(
+    row: StatementRow,
+    chart: ChartOfAccounts,
+    *,
+    own_company_name: str = "",
+    bank_account_code: str = "",
+    opposite_102_code: str | None = None,
+    local_virman_tags: Sequence[str] = (),
+) -> MatchDecision | None:
+    """Yalnızca kanıtlı (a/b/c) şirket içi virmanları deterministik `102.*` olarak çözer."""
+    if MASKED_CARD_VIRMAN_RE.search(row.description or "") or _has_icra_office_signal(
+        row.description
+    ):
+        return None
+    has_local_tag = _has_local_virman_tag(row.description, local_virman_tags)
+    both_self_parties = bool(
+        own_company_name and is_same_company_sender_and_receiver(row.description, own_company_name)
+    )
+    if (
+        not both_self_parties
+        and not has_local_tag
+        and (
+            _has_virman_exclusion(row.description) or _has_third_party_iban(row.description, chart)
+        )
+    ):
+        return None
+
+    target_curr = (row.currency or "TRY").upper()
+    open_102 = [a for a in chart.leaf_accounts("102") if a.code != bank_account_code]
+
+    # (a/b1) Karşı 102.* kaydı veya kendi IBAN'ımız kanıtlıysa gürültülü counterparty engellemez.
+    proven = _confirm_virman_by_evidence(row, chart, open_102, bank_account_code, opposite_102_code)
+    if proven is not None:
+        return proven
 
     # Zayıf sonek (b2) ve metin/banka kodu (c) çıkarımlarında 3. parti counterparty engeli korunur
     if not both_self_parties and _has_foreign_counterparty(row.counterparty, own_company_name):
         return None
 
-    own_bank_keys = chart.detect_account_bank_keys(bank_account_code)
     suffix_hit = _pick_102_by_account_suffix(
         row.description,
         open_102,
-        bank_keys=own_bank_keys or None,
+        bank_keys=chart.detect_account_bank_keys(bank_account_code) or None,
         min_width=4,
     )
     if suffix_hit is not None:
@@ -378,20 +423,25 @@ def match_self_company_virman(
             rule_id="self_company_virman",
         )
 
-    # (c) Alıcı/gönderici kendi şirketimiz veya açık virman ibaresi + tekil banka/TCMB kodu
-    if not both_self_parties and not is_self_company_virman_text(
-        row.description,
-        own_company_name,
-        row.counterparty,
-        chart=chart,
-        is_self_parties=False,
+    # (c) Alıcı/gönderici, yerel etiket veya açık virman ibaresi + tekil banka/TCMB kodu
+    if (
+        not both_self_parties
+        and not has_local_tag
+        and not is_self_company_virman_text(
+            row.description,
+            own_company_name,
+            row.counterparty,
+            chart=chart,
+            is_self_parties=False,
+            local_virman_tags=local_virman_tags,
+        )
     ):
         return None
     return _match_virman_by_bank_code(
         row.description,
         open_102,
         target_curr,
-        allow_bank_name=bool(own_company_name),
+        allow_bank_name=bool(own_company_name or has_local_tag),
     )
 
 
@@ -492,7 +542,10 @@ def _pick_same_bank_fx_counter_102(
     ]
     if row_curr != "TRY":
         try_cands = [a for a in open_102 if (a.currency or "TRY").upper() == "TRY"]
-        return try_cands[0] if len(try_cands) == 1 else None
+        if len(try_cands) == 1:
+            return try_cands[0]
+        vadesiz_try = [a for a in try_cands if "vadeli" not in fold_turkish(a.name)]
+        return vadesiz_try[0] if len(vadesiz_try) == 1 else None
     fx_cands = [a for a in open_102 if (a.currency or "TRY").upper() != "TRY"]
     desc_upper = row.description.upper()
     explicit_fx = [a for a in fx_cands if (a.currency or "").upper() in desc_upper]

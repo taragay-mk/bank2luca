@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from difflib import SequenceMatcher
 from functools import lru_cache
 
 from bank2luca.tabular import fold_turkish
@@ -333,3 +335,33 @@ def extract_distinctive_tokens(text: str) -> set[str]:
         for tok in cleaned.split()
         if len(tok) >= 2 and not tok.isdigit() and tok not in COMPANY_STOP_WORDS
     }
+
+
+def tokens_match_fuzzy(a: str, b: str, *, min_len: int = 4, threshold: float = 0.80) -> bool:
+    """`min_len`+ kelimelerde `threshold` veya 4 harfte tek-harf yazım farkını eşleştirir."""
+    if a == b:
+        return True
+    if len(a) < min_len or len(b) < min_len:
+        return False
+    if len(a) == len(b) == 4 and sum(ca != cb for ca, cb in zip(a, b, strict=True)) == 1:
+        return True
+    return SequenceMatcher(None, a, b).ratio() >= threshold
+
+
+def fuzzy_token_overlap(
+    left: Iterable[str],
+    right: Iterable[str],
+    *,
+    min_len: int = 4,
+    threshold: float = 0.80,
+) -> set[str]:
+    """`left` içinden `right` ile tam veya tek-harf toleranslı eşleşen kelimeleri döndürür."""
+    right_set = set(right)
+    matched: set[str] = set()
+    for tok in left:
+        if tok in right_set or any(
+            tokens_match_fuzzy(tok, other, min_len=min_len, threshold=threshold)
+            for other in right_set
+        ):
+            matched.add(tok)
+    return matched

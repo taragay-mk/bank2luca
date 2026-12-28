@@ -2,6 +2,33 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.1] - 2026-12-28
+
+### Fixed & Improved
+- Keep `booked_ledger` enabled when `--include-booked` is passed so cross-statement `102.*` virman and FAST group-sum matching still work; `--include-booked` now disables only `_partition_booked_rows()` (#23).
+- Require the first distinctive account token (exact or >=4-char prefix) in counterpart matching to block trailing sector-word collisions; add `fat tahs` and `fat odeme` to `is_bill_payment` (#23).
+- Add shared single-char typo tolerance (`tokens_match_fuzzy`, `fuzzy_token_overlap`: `SequenceMatcher >= 0.80` plus 1-char diff on 4-char tokens) in `sanitizer.is_same_core_entity()` and `llm_guards.violates_cari_name_match()` (#23).
+- Never classify `icra dairesi` / `icra mudurlugu` rows as `102` virman; route both `out` and `in` (including `para isteme` / `para aktarimi`) to open `369.*` icra accounts (#23).
+- Fallback FX deals on foreign-currency `102.*` accounts to the unique same-bank non-`vadeli` TRY `102.*` account with `review_required=True` (#23).
+- Reject `679.*` / `tazminat` / `hasar` LLM suggestions for insurance cancellation refunds lacking `hasar`/`tazminat` and document rule 9 in `DEFAULT_SYSTEM_PROMPT` (#23).
+- Prefer open `780.*` before `770.*` for `mektubu` / `mektupid` / `teminat mektubu` / `gayrinakdi` rows, including `in` direction with `review_required=True` (#23).
+- Make `pick_pos_108_from_chart()` bank-scoped, match `pos` + `batch`/`satis` inflows to the bank's `108.*`, and route `pos yazilim`/`donanim bakim`/`pos bakim ucret`/`okc hizmet` outflows to open `780.*`/`770.*` ÖKC/POS maintenance accounts (#23).
+- Support optional `[virman].tags` whole-word triggers in `rules/local_rules.toml` (public `default_rules.toml` unchanged) (#23).
+
+## [0.6.0] - 2026-12-28
+
+### Added
+- Add bank-independent same-day split-transfer (FAST limit) group-sum matching across `booked_ledger.py` (`_counter_entries`, `add_counter_entry`, `find_group_total_counter_account`), `virman_index.py` (`find_group_counter_leg`, `resolve_group_sum_matches`), and 3-pass `pipeline.py` (0 LLM before fallback) (#19).
+- Add `pytest-cov>=5.0` to dev dependencies and enable `--cov=bank2luca --cov-report=term-missing` in `CI/lint-and-test` (#19).
+- Extract `src/bank2luca/cli_render.py` and `src/bank2luca/statement_parser.py` with full backwards-compatible re-exports (#20).
+- Add shared size-capped `iter_zip_xml_members()` helper in `src/bank2luca/safe_xml.py` and update `README.md` module table (#20).
+
+### Changed & Refactored
+- Reuse `iter_zip_xml_members()` across `auto_discover.py`, `company_identity.py`, and `journal_learner.py` (#20).
+- Remove duplicate noise-stripping pass on `party` in `sanitizer.build_clean_description()` and precompile hot-path regexes in `bank_registry.py` and `bank_account_selectors.py` (#20).
+- Reduce McCabe complexity to `C901 <= 10` across all 9 flagged functions (0 violations across `src/`) (#20).
+- Update `.github/ISSUE_TEMPLATE/bug_report.yml` placeholder version to `0.6.0`.
+
 ## [0.5.0] - 2026-12-28
 
 ### Added

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import shutil
 import subprocess
 import sys
@@ -13,7 +12,7 @@ from pathlib import Path
 
 from bank2luca.journal_learner import is_yevmiye_xml_member, parse_luca_voucher_banner
 from bank2luca.pdf_reader import SCANNED_PDF_WARNING, is_text_based_pdf
-from bank2luca.safe_xml import read_zip_member_capped
+from bank2luca.safe_xml import iter_zip_xml_members
 from bank2luca.tabular import detect_csv_delimiter, normalize_header, read_tabular_rows
 
 IGNORED_DIRS = frozenset(
@@ -235,40 +234,13 @@ def _is_edefter_xml(path: Path) -> bool:
     return is_yevmiye_xml_member(path.name, head)
 
 
-def _zip_contains_yevmiye(zf: zipfile.ZipFile, *, depth: int = 0) -> bool:
-    for info in zf.infolist():
-        if info.is_dir():
-            continue
-        lower_name = info.filename.lower()
-        if lower_name.endswith(".xml") and _xml_zip_member_matches(zf, info):
-            return True
-        if depth == 0 and lower_name.endswith(".zip") and _nested_zip_matches(zf, info):
-            return True
-    return False
-
-
-def _xml_zip_member_matches(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
-    try:
-        with zf.open(info) as handle:
-            head = handle.read(8192)
-    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, NotImplementedError):
-        return False
-    return is_yevmiye_xml_member(info.filename, head)
-
-
-def _nested_zip_matches(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
-    try:
-        data = read_zip_member_capped(zf, info)
-        with zipfile.ZipFile(io.BytesIO(data)) as nested:
-            return _zip_contains_yevmiye(nested, depth=1)
-    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError, zlib.error, NotImplementedError):
-        return False
-
-
 def _is_edefter_zip(path: Path) -> bool:
     try:
         with zipfile.ZipFile(path) as zf:
-            return _zip_contains_yevmiye(zf, depth=0)
+            return any(
+                is_yevmiye_xml_member(name, head)
+                for name, head in iter_zip_xml_members(zf, max_depth=1, head_bytes=8192)
+            )
     except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, NotImplementedError):
         return False
 
@@ -322,6 +294,22 @@ def discover_directory(root: Path, *, max_depth: int = 3) -> DiscoveredFiles:
     return result
 
 
+def _is_valid_pdf_entry(entry: Path, root: Path, *, max_depth: int) -> bool:
+    if not entry.is_file() or entry.suffix.lower() != ".pdf" or _should_skip_file(entry):
+        return False
+    if max_depth <= 0:
+        return True
+    parent_parts = entry.relative_to(root).parts[:-1]
+    return len(parent_parts) <= max_depth and not any(
+        _should_skip_dir_part(p) for p in parent_parts
+    )
+
+
+def _add_note_once(notes: list[str], note: str) -> None:
+    if note not in notes:
+        notes.append(note)
+
+
 def _discover_digital_pdfs(root: Path, *, max_depth: int, result: DiscoveredFiles) -> None:
     akbank_note = "Akbank PDF atlandı — komisyon (KS:) kırılımı için CSV kullanın"
     existing_tabular_by_dir: dict[Path, list[Path]] = {}
@@ -330,25 +318,17 @@ def _discover_digital_pdfs(root: Path, *, max_depth: int, result: DiscoveredFile
 
     entries = root.iterdir() if max_depth <= 0 else root.rglob("*")
     for entry in sorted(entries):
-        if not entry.is_file() or entry.suffix.lower() != ".pdf":
+        if not _is_valid_pdf_entry(entry, root, max_depth=max_depth):
             continue
-        if _should_skip_file(entry):
-            continue
-        if max_depth > 0:
-            parent_parts = entry.relative_to(root).parts[:-1]
-            if len(parent_parts) > max_depth or any(_should_skip_dir_part(p) for p in parent_parts):
-                continue
         if "akbank" in entry.stem.lower():
-            if akbank_note not in result.notes:
-                result.notes.append(akbank_note)
+            _add_note_once(result.notes, akbank_note)
             continue
         siblings = existing_tabular_by_dir.get(entry.parent, [])
         if any(_pdf_covered_by_tabular(entry, sib) for sib in siblings):
             result.notes.append(f"PDF atlandı (XLSX/CSV öncelikli): {entry.name}")
             continue
         if not is_text_based_pdf(entry):
-            if SCANNED_PDF_WARNING not in result.notes:
-                result.notes.append(SCANNED_PDF_WARNING)
+            _add_note_once(result.notes, SCANNED_PDF_WARNING)
             continue
         result.statements.append(entry)
 

@@ -17,6 +17,7 @@ from bank2luca.bank_account_selectors import (
     pick_interest_income_642_account,
     pick_payroll_335_account,
     pick_pos_108_from_chart,
+    pick_pos_maintenance_account,
     pick_withholding_193_account,
     resolve_akpos_accounts,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "pick_interest_income_642_account",
     "pick_payroll_335_account",
     "pick_pos_108_from_chart",
+    "pick_pos_maintenance_account",
     "pick_withholding_193_account",
     "resolve_akpos_accounts",
 ]
@@ -101,6 +103,8 @@ GUARANTEE_LETTER_FEE_KEYWORDS = (
     "mektupid",
     "mektubu tahsilat",
     "mektubu komisyon",
+    "mektubu",
+    "gayrinakdi",
 )
 
 
@@ -243,8 +247,14 @@ def match_generic_accounting_rule(
     if fin_dec is not None:
         return fin_dec
 
-    # 5a: POS tahsilatları (108.*) ve banka/POS masrafları (770.* personel yasak!)
-    return _match_pos_and_bank_fees(row, folded, chart)
+    # 5a: POS tahsilatları (108.*), POS bakım/ÖKC (780.*/770.*), teminat mektubu ve banka masrafları
+    return _match_pos_and_bank_fees(
+        row,
+        folded,
+        chart,
+        bank_account_code=bank_account_code,
+        memory=memory,
+    )
 
 
 TIME_DEPOSIT_OPEN_CLOSE_KEYWORDS = (
@@ -597,109 +607,218 @@ def _is_guarantee_letter_fee_description(folded: str) -> bool:
     return any(kw in folded for kw in GUARANTEE_LETTER_FEE_KEYWORDS)
 
 
+_POS_COLLECTION_EXCLUSIONS = (
+    "komisyon",
+    "bakim",
+    "ucret",
+    "iptal",
+    "iade",
+    "yazilim",
+    "donanim",
+    "okc",
+)
+_POS_MAINTENANCE_KEYWORDS = (
+    "pos yazilim",
+    "donanim bakim",
+    "pos bakim ucret",
+    "okc hizmet",
+)
+
+
+def _is_pos_collection_text(folded: str) -> bool:
+    if any(ex in folded for ex in _POS_COLLECTION_EXCLUSIONS):
+        return False
+    if any(kw in folded for kw in POS_COLLECTION_KEYWORDS):
+        return True
+    return "pos" in folded and any(kw in folded for kw in ("batch", "satis islem", "satis"))
+
+
+def _match_pos_collection(
+    folded: str,
+    chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
+    memory: MemoryStore | None = None,
+) -> MatchDecision | None:
+    if not _is_pos_collection_text(folded):
+        return None
+    pos_code = pick_pos_108_from_chart(
+        chart,
+        bank_account_code=bank_account_code,
+        description_text=folded,
+        memory=memory,
+    )
+    if pos_code is None:
+        return None
+    return MatchDecision(
+        account_code=pos_code,
+        account_name=chart.name_of(pos_code),
+        source="rule",
+        confidence=0.92,
+        reason="POS tahsilatı (108)",
+        review_required=False,
+        rule_id="pos_collection_108",
+    )
+
+
+def _match_pos_maintenance_fee(
+    folded: str,
+    chart: ChartOfAccounts,
+    *,
+    memory: MemoryStore | None = None,
+) -> MatchDecision | None:
+    if not any(kw in folded for kw in _POS_MAINTENANCE_KEYWORDS):
+        return None
+    acc = pick_pos_maintenance_account(chart, memory=memory)
+    if acc is None:
+        return None
+    return MatchDecision(
+        account_code=acc.code,
+        account_name=acc.name,
+        source="rule",
+        confidence=0.92,
+        reason="POS yazılım/donanım bakım veya ÖKC hizmet bedeli",
+        review_required=False,
+        rule_id="pos_maintenance_fee",
+    )
+
+
+def _match_guarantee_letter_fee(
+    row: StatementRow,
+    chart: ChartOfAccounts,
+) -> MatchDecision:
+    review_req = row.direction == "in"
+    fin_acc = find_unique_leaf(
+        chart,
+        "780",
+        lambda a: any(
+            w in fold_turkish(a.name)
+            for w in ("komisyon", "teminat", "mektup", "banka", "finansman", "masraf")
+        ),
+    ) or find_unique_leaf(chart, "780", lambda _a: True)
+    if fin_acc is not None:
+        return MatchDecision(
+            account_code=fin_acc.code,
+            account_name=fin_acc.name,
+            source="rule",
+            confidence=0.90,
+            reason="Teminat mektubu / finansman masrafı (780)",
+            review_required=review_req,
+            rule_id="guarantee_letter_fee",
+        )
+    comm_code = pick_comm_770_from_chart(chart)
+    if comm_code is not None:
+        return MatchDecision(
+            account_code=comm_code,
+            account_name=chart.name_of(comm_code),
+            source="rule",
+            confidence=0.88,
+            reason="Teminat mektubu / banka masrafı (770)",
+            review_required=review_req,
+            rule_id="guarantee_letter_fee",
+        )
+    return MatchDecision(
+        account_code=UNMATCHED_FALLBACK_CODE,
+        source="unmatched",
+        confidence=0.0,
+        reason="Teminat mektubu / banka masrafı — uygun açık 780.*/770.* alt hesabı bulunamadı",
+        review_required=True,
+        rule_id="guarantee_letter_fee_unresolved",
+    )
+
+
+def _match_fee_reversal(folded: str, chart: ChartOfAccounts) -> MatchDecision | None:
+    if not is_fee_reversal_description(folded):
+        return None
+    rev_code = pick_comm_770_from_chart(chart)
+    if rev_code is not None:
+        return MatchDecision(
+            account_code=rev_code,
+            account_name=chart.name_of(rev_code),
+            source="rule",
+            confidence=0.92,
+            reason="Banka masraf / ücret iptali (770 iade)",
+            review_required=False,
+            rule_id="bank_fee_reversal_770",
+        )
+    fallback_fee = pick_fallback_fee_account(chart)
+    if fallback_fee is None:
+        return None
+    return MatchDecision(
+        account_code=fallback_fee.code,
+        account_name=fallback_fee.name,
+        source="rule",
+        confidence=0.75,
+        reason="Banka masraf / ücret iptali (genel gider — kontrol önerilir)",
+        review_required=True,
+        rule_id="bank_fee_reversal_770",
+    )
+
+
+def _match_outgoing_bank_fee(folded: str, chart: ChartOfAccounts) -> MatchDecision | None:
+    if not is_bank_fee_description(folded):
+        return None
+    is_pos_fee = "pos" in folded
+    comm_code = pick_comm_770_from_chart(chart)
+    if comm_code is not None:
+        return MatchDecision(
+            account_code=comm_code,
+            account_name=chart.name_of(comm_code),
+            source="rule",
+            confidence=0.92,
+            reason="POS komisyonu (770)" if is_pos_fee else "Banka masraf / komisyonu (770)",
+            review_required=False,
+            rule_id="bank_fee_770",
+        )
+    fallback_fee = pick_fallback_fee_account(chart)
+    if fallback_fee is None:
+        return None
+    return MatchDecision(
+        account_code=fallback_fee.code,
+        account_name=fallback_fee.name,
+        source="rule",
+        confidence=0.72,
+        reason="Banka masrafı (genel gider / finansman hesabı — kontrol önerilir)",
+        review_required=True,
+        rule_id="bank_fee_fallback",
+    )
+
+
 def _match_pos_and_bank_fees(
     row: StatementRow,
     folded: str,
     chart: ChartOfAccounts,
+    *,
+    bank_account_code: str = "",
+    memory: MemoryStore | None = None,
 ) -> MatchDecision | None:
-    if row.direction == "in" and any(kw in folded for kw in POS_COLLECTION_KEYWORDS):
-        pos_code = pick_pos_108_from_chart(chart)
-        if pos_code is not None:
-            return MatchDecision(
-                account_code=pos_code,
-                account_name=chart.name_of(pos_code),
-                source="rule",
-                confidence=0.92,
-                reason="POS tahsilatı (108)",
-                review_required=False,
-                rule_id="pos_collection_108",
-            )
-    if row.direction == "in" and is_fee_reversal_description(folded):
-        rev_code = pick_comm_770_from_chart(chart)
-        if rev_code is not None:
-            return MatchDecision(
-                account_code=rev_code,
-                account_name=chart.name_of(rev_code),
-                source="rule",
-                confidence=0.92,
-                reason="Banka masraf / ücret iptali (770 iade)",
-                review_required=False,
-                rule_id="bank_fee_reversal_770",
-            )
-        fallback_fee = pick_fallback_fee_account(chart)
-        if fallback_fee is not None:
-            return MatchDecision(
-                account_code=fallback_fee.code,
-                account_name=fallback_fee.name,
-                source="rule",
-                confidence=0.75,
-                reason="Banka masraf / ücret iptali (genel gider — kontrol önerilir)",
-                review_required=True,
-                rule_id="bank_fee_reversal_770",
-            )
-    if row.direction == "out" and is_bank_fee_description(folded):
-        is_pos_fee = "pos" in folded
-        is_letter_fee = _is_guarantee_letter_fee_description(folded)
-        comm_code = pick_comm_770_from_chart(chart)
-        if comm_code is not None:
-            reason = (
-                "Teminat mektubu / banka masrafı (770)"
-                if is_letter_fee
-                else ("POS komisyonu (770)" if is_pos_fee else "Banka masraf / komisyonu (770)")
-            )
-            return MatchDecision(
-                account_code=comm_code,
-                account_name=chart.name_of(comm_code),
-                source="rule",
-                confidence=0.92,
-                reason=reason,
-                review_required=False,
-                rule_id="guarantee_letter_fee" if is_letter_fee else "bank_fee_770",
-            )
-        if is_letter_fee:
-            fin_acc = find_unique_leaf(
-                chart,
-                "780",
-                lambda a: any(
-                    w in fold_turkish(a.name)
-                    for w in ("komisyon", "teminat", "mektup", "banka", "finansman", "masraf")
-                ),
-            ) or find_unique_leaf(chart, "780", lambda _a: True)
-            if fin_acc is not None:
-                return MatchDecision(
-                    account_code=fin_acc.code,
-                    account_name=fin_acc.name,
-                    source="rule",
-                    confidence=0.90,
-                    reason="Teminat mektubu / finansman masrafı (780)",
-                    review_required=False,
-                    rule_id="guarantee_letter_fee",
-                )
-            return MatchDecision(
-                account_code=UNMATCHED_FALLBACK_CODE,
-                source="unmatched",
-                confidence=0.0,
-                reason=(
-                    "Teminat mektubu / banka masrafı — uygun açık 770.*/780.* alt hesabı bulunamadı"
-                ),
-                review_required=True,
-                rule_id="guarantee_letter_fee_unresolved",
-            )
-        fallback_fee = pick_fallback_fee_account(chart)
-        if fallback_fee is not None:
-            return MatchDecision(
-                account_code=fallback_fee.code,
-                account_name=fallback_fee.name,
-                source="rule",
-                confidence=0.72,
-                reason="Banka masrafı (genel gider / finansman hesabı — kontrol önerilir)",
-                review_required=True,
-                rule_id="bank_fee_fallback",
-            )
-    return None
+    if _is_guarantee_letter_fee_description(folded):
+        return _match_guarantee_letter_fee(row, chart)
+    if row.direction == "in":
+        return _match_pos_collection(
+            folded,
+            chart,
+            bank_account_code=bank_account_code,
+            memory=memory,
+        ) or _match_fee_reversal(folded, chart)
+    return _match_pos_maintenance_fee(
+        folded,
+        chart,
+        memory=memory,
+    ) or _match_outgoing_bank_fee(folded, chart)
 
 
-_ICRA_CONTEXT_WORDS = ("odeme", "kesinti", "dosya", "daire", "maas", "personel")
+_ICRA_CONTEXT_WORDS = (
+    "odeme",
+    "kesinti",
+    "dosya",
+    "daire",
+    "maas",
+    "personel",
+    "para isteme",
+    "para aktarimi",
+)
+_ICRA_OFFICE_WORDS = ("icra dairesi", "icra mudurlugu")
 _PERMIT_FEE_CONTEXT_WORDS = ("bakanlig", "ulastirma", "tahsilat", "harc", "odeme")
 
 
@@ -708,7 +827,9 @@ def _match_payroll_icra_369(
     folded: str,
     chart: ChartOfAccounts,
 ) -> MatchDecision | None:
-    if row.direction != "out" or "icra" not in folded:
+    if "icra" not in folded:
+        return None
+    if row.direction == "in" and not any(w in folded for w in _ICRA_OFFICE_WORDS):
         return None
     if not any(w in folded for w in _ICRA_CONTEXT_WORDS):
         return None
@@ -720,7 +841,7 @@ def _match_payroll_icra_369(
         account_name=acc.name,
         source="rule",
         confidence=0.92,
-        reason="Personel icra kesintisi ödemesi (369)",
+        reason="Personel icra kesintisi / icra dairesi işlemi (369)",
         review_required=False,
         rule_id="payroll_icra_369",
     )

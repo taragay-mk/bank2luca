@@ -25,6 +25,6 @@ body:
     id: env
     attributes:
       label: Environment
-      placeholder: "bank2luca 0.5.0, Python 3.12, Linux / macOS / Windows 11"
+      placeholder: "bank2luca 0.6.1, Python 3.12, Linux / macOS / Windows 11"
     validations:
       required: true
