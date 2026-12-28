@@ -94,6 +94,10 @@ COMPANY_STOP_WORDS = LEGAL_SUFFIX_STOP_WORDS | frozenset(
         "tarafina",
         "hesabina",
         "hesabindan",
+        "av",
+        "dr",
+        "smmm",
+        "ymm",
     }
 )
 

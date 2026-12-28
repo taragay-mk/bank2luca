@@ -62,7 +62,20 @@ CURRENCY_WORD_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 KNOWN_CURRENCIES = frozenset({"TRY", "USD", "EUR", "GBP", "CHF"})
 
-COUNTERPART_PREFIXES = ("120", "320", "336", "335", "360", "361", "195", "159", "340")
+COUNTERPART_PREFIXES = (
+    "120",
+    "131",
+    "320",
+    "331",
+    "336",
+    "335",
+    "360",
+    "361",
+    "431",
+    "195",
+    "159",
+    "340",
+)
 
 
 def is_closed_account(name: str) -> bool:
