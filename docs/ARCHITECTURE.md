@@ -1,6 +1,6 @@
-# `bank2luca` — Technical Architecture Briefing (`v0.6.13`)
+# `bank2luca` — Technical Architecture Briefing (`v0.6.14`)
 
-> Snapshot generated from commit `02d63f7` (`v0.6.13`, 2026-12-29).
+> Snapshot generated from commit `b1e5359` (`v0.6.14`, 2026-12-29).
 
 ## 1. Executive Summary
 
