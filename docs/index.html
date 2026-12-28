@@ -1,0 +1,1206 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>bank2luca — Banka Ekstresinden Luca MMP Muhasebe Fişine, Tek Komutla</title>
+  <meta name="description" content="Türkiye banka ekstrelerini (.xlsx, .csv, .xls, dijital PDF) buluta göndermeden deterministik kurallar, e-Defter/yevmiye öğrenmesi, TCMB kur ve opsiyonel yerel Ollama ile 14 sütunlu Luca MMP muhasebe fişine dönüştüren açık kaynak Python CLI aracı." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f5f7fa;
+      --surface: #ffffff;
+      --surface-alt: #eef2f7;
+      --navy-950: #0b1b29;
+      --navy-900: #0f2537;
+      --navy-800: #163652;
+      --navy-700: #1f4e78;
+      --navy-600: #2a669c;
+      --navy-100: #dbe6f2;
+      --navy-50: #edf3f9;
+      --text: #102030;
+      --text-muted: #4b5d70;
+      --text-soft: #6c7d90;
+      --border: #d5dde7;
+      --border-strong: #b7c4d4;
+      --ok: #0d7a5f;
+      --ok-bg: #e3f5ee;
+      --ok-border: #a7dec8;
+      --warn: #92400e;
+      --warn-bg: #fef3c7;
+      --warn-border: #f5d27b;
+      --info: #1d4ed8;
+      --info-bg: #e8f0fe;
+      --info-border: #b8cef8;
+      --purple: #5b21b6;
+      --purple-bg: #f1ebff;
+      --purple-border: #d5c3fa;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 16px;
+      --shadow-sm: 0 1px 2px rgba(15, 37, 55, 0.05);
+      --shadow-md: 0 10px 30px -12px rgba(15, 37, 55, 0.14);
+      --shadow-lg: 0 24px 60px -20px rgba(11, 27, 41, 0.32);
+      --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --max-w: 1180px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.58;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; cursor: pointer; }
+    code, pre { font-family: var(--mono); }
+
+    .container {
+      width: 100%;
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(245, 247, 250, 0.9);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid rgba(213, 221, 231, 0.85);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--navy-900);
+      letter-spacing: -0.02em;
+    }
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--navy-700), var(--navy-950));
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+    .nav-links a:hover { color: var(--navy-900); }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: var(--radius-sm);
+      font-size: 0.9rem;
+      font-weight: 600;
+      border: 1px solid transparent;
+      transition: all 0.16s ease;
+    }
+    .btn-primary {
+      background: var(--navy-800);
+      color: #fff;
+      box-shadow: var(--shadow-sm);
+    }
+    .btn-primary:hover { background: var(--navy-950); transform: translateY(-1px); }
+    .btn-outline {
+      background: var(--surface);
+      color: var(--navy-900);
+      border-color: var(--border-strong);
+    }
+    .btn-outline:hover { background: var(--navy-50); border-color: var(--navy-600); }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      overflow: hidden;
+      padding: 68px 0 60px;
+      background:
+        radial-gradient(circle at 86% 12%, rgba(42, 102, 156, 0.14), transparent 36%),
+        radial-gradient(circle at 12% 85%, rgba(13, 122, 95, 0.08), transparent 34%),
+        linear-gradient(180deg, #ffffff 0%, var(--bg) 100%);
+      border-bottom: 1px solid var(--border);
+    }
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 44px;
+      align-items: center;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--navy-50);
+      border: 1px solid var(--navy-100);
+      color: var(--navy-700);
+      font-size: 0.78rem;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+    h1 {
+      margin: 0 0 18px;
+      font-size: clamp(2.05rem, 3.6vw, 2.95rem);
+      line-height: 1.12;
+      letter-spacing: -0.03em;
+      color: var(--navy-950);
+    }
+    .hero-sub {
+      margin: 0 0 26px;
+      font-size: 1.07rem;
+      color: var(--text-muted);
+      max-width: 60ch;
+    }
+    .hero-cta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    .hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    /* Terminal Preview */
+    .terminal-card {
+      background: var(--navy-950);
+      color: #dbe7f3;
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-lg);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .term-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      background: rgba(255, 255, 255, 0.04);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: #93a9bf;
+    }
+    .term-dots { display: flex; gap: 6px; }
+    .term-dots span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.18);
+    }
+    .term-dots span:nth-child(1) { background: #ef4444; opacity: 0.8; }
+    .term-dots span:nth-child(2) { background: #f59e0b; opacity: 0.8; }
+    .term-dots span:nth-child(3) { background: #10b981; opacity: 0.8; }
+    .term-body {
+      padding: 18px 20px;
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 0.79rem;
+      line-height: 1.68;
+      overflow-x: auto;
+    }
+    .t-cmd { color: #7dd3fc; font-weight: 600; }
+    .t-ok { color: #34d399; }
+    .t-warn { color: #fbbf24; }
+    .t-dim { color: #7c93aa; }
+    .t-key { color: #cbd5e1; }
+
+    /* Stats Strip */
+    .stats-strip {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 0;
+    }
+    .stat-item {
+      padding: 22px 18px;
+      text-align: center;
+      border-right: 1px solid var(--border);
+    }
+    .stat-item:last-child { border-right: none; }
+    .stat-val {
+      font-family: var(--mono);
+      font-size: 1.45rem;
+      font-weight: 600;
+      color: var(--navy-900);
+      line-height: 1.2;
+    }
+    .stat-lbl {
+      font-size: 0.78rem;
+      color: var(--text-soft);
+      margin-top: 4px;
+    }
+
+    /* Sections */
+    section { padding: 68px 0; }
+    section.alt {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .section-head {
+      max-width: 68ch;
+      margin-bottom: 36px;
+    }
+    .section-kicker {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--navy-600);
+      margin-bottom: 8px;
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: clamp(1.5rem, 2.5vw, 2rem);
+      letter-spacing: -0.025em;
+      color: var(--navy-950);
+    }
+    .section-desc {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 1rem;
+    }
+
+    /* Cards & Grids */
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 22px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    section.alt .card { background: var(--bg); }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 1.04rem;
+      color: var(--navy-900);
+    }
+    .card p {
+      margin: 0;
+      font-size: 0.92rem;
+      color: var(--text-muted);
+    }
+    .card-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      font-weight: 600;
+      background: var(--navy-50);
+      color: var(--navy-700);
+      border: 1px solid var(--navy-100);
+      margin-bottom: 14px;
+    }
+
+    /* 5-Layer Pipeline */
+    .layers {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+    .layer-row {
+      display: grid;
+      grid-template-columns: 56px 210px 1fr auto;
+      gap: 18px;
+      align-items: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 22px;
+      box-shadow: var(--shadow-sm);
+    }
+    section.alt .layer-row { background: var(--bg); }
+    .layer-num {
+      font-family: var(--mono);
+      font-weight: 600;
+      font-size: 1.05rem;
+      color: var(--navy-700);
+      background: var(--navy-50);
+      border: 1px solid var(--navy-100);
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+    }
+    .layer-title { font-weight: 700; color: var(--navy-950); font-size: 0.98rem; }
+    .layer-sub { font-size: 0.82rem; color: var(--text-soft); font-family: var(--mono); }
+    .layer-desc { font-size: 0.91rem; color: var(--text-muted); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 600;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .b-ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }
+    .b-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
+    .b-info { background: var(--info-bg); color: var(--info); border-color: var(--info-border); }
+    .b-purple { background: var(--purple-bg); color: var(--purple); border-color: var(--purple-border); }
+
+    /* Sample Output Table */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .filter-btn {
+      padding: 6px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .filter-btn:hover { border-color: var(--navy-600); color: var(--navy-900); }
+    .filter-btn.active {
+      background: var(--navy-800);
+      border-color: var(--navy-800);
+      color: #fff;
+    }
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow-x: auto;
+      box-shadow: var(--shadow-md);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+      min-width: 780px;
+    }
+    thead {
+      background: var(--navy-900);
+      color: #fff;
+    }
+    th {
+      text-align: left;
+      padding: 12px 14px;
+      font-weight: 600;
+      font-size: 0.78rem;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+    td {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr.review-row { background: #fffbeb; }
+    .mono { font-family: var(--mono); font-size: 0.8rem; }
+    .num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+    .table-note {
+      font-size: 0.78rem;
+      color: var(--text-soft);
+      margin-top: 10px;
+    }
+
+    /* Profiles grid */
+    .profiles-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+    }
+    .profile-pill {
+      padding: 7px 14px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--navy-900);
+      font-weight: 500;
+    }
+
+    /* Code Tabs */
+    .tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: -1px;
+      position: relative;
+      z-index: 2;
+    }
+    .tab-btn {
+      padding: 10px 16px;
+      border-radius: 8px 8px 0 0;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text-muted);
+      font-size: 0.84rem;
+      font-weight: 600;
+    }
+    .tab-btn.active {
+      background: var(--navy-950);
+      border-color: var(--navy-950);
+      color: #fff;
+    }
+    .code-box {
+      position: relative;
+      background: var(--navy-950);
+      color: #e2ecf5;
+      border-radius: 0 var(--radius-md) var(--radius-md) var(--radius-md);
+      padding: 22px 24px;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      line-height: 1.7;
+      overflow-x: auto;
+      box-shadow: var(--shadow-md);
+    }
+    .code-panel { display: none; }
+    .code-panel.active { display: block; }
+    .copy-btn {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      padding: 5px 11px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.08);
+      color: #dbe7f3;
+      font-size: 0.74rem;
+      font-weight: 600;
+    }
+    .copy-btn:hover { background: rgba(255, 255, 255, 0.16); }
+
+    /* Footer */
+    footer {
+      background: var(--navy-950);
+      color: #b5c6d6;
+      padding: 40px 0;
+      font-size: 0.86rem;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+    }
+    footer a { color: #e2ecf5; text-decoration: underline; text-underline-offset: 3px; }
+    footer a:hover { color: #fff; }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .hero-grid { grid-template-columns: 1fr; }
+      .stats-grid { grid-template-columns: repeat(3, 1fr); }
+      .stat-item:nth-child(3) { border-right: none; }
+      .stat-item:nth-child(1),
+      .stat-item:nth-child(2),
+      .stat-item:nth-child(3) { border-bottom: 1px solid var(--border); }
+      .grid-3 { grid-template-columns: repeat(2, 1fr); }
+      .layer-row { grid-template-columns: 48px 1fr; }
+      .layer-desc { grid-column: 1 / -1; }
+      .layer-row .badge { justify-self: start; grid-column: 1 / -1; }
+      .nav-links { display: none; }
+    }
+    @media (max-width: 640px) {
+      .stats-grid { grid-template-columns: repeat(2, 1fr); }
+      .grid-3, .grid-2 { grid-template-columns: 1fr; }
+      .stat-item { border-right: none; border-bottom: 1px solid var(--border); }
+      .stat-item:last-child { border-bottom: none; }
+    }
+    @media print {
+      .site-header, .filter-bar, .copy-btn, .tabs { display: none !important; }
+      .code-panel { display: block !important; margin-bottom: 16px; }
+      body { background: #fff; }
+      section { padding: 32px 0; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <span class="brand-mark">b2l</span>
+        <span>bank2luca</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#mimari">5 Katmanlı Motor</a>
+        <a href="#ozellikler">Özellikler</a>
+        <a href="#ornek">Örnek Çıktı</a>
+        <a href="#kurulum">Kurulum</a>
+        <a href="#guvenlik">Güvenlik</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-outline" href="https://github.com/taragay-mk/bank2luca/releases/latest" target="_blank" rel="noopener">v0.6.3</a>
+        <a class="btn btn-primary" href="https://github.com/taragay-mk/bank2luca" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="container hero-grid">
+      <div>
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          <span>Açık Kaynak Python CLI · MIT Lisansı · v0.6.3</span>
+        </div>
+        <h1>Banka Ekstresinden Luca MMP Muhasebe Fişine, Tek Komutla.</h1>
+        <p class="hero-sub">
+          Mali müşavirler ve muhasebe ekipleri için geliştirilmiş yerel otomasyon aracı.
+          <strong>.xlsx, .csv, .xls ve dijital PDF</strong> ekstrelerini buluta göndermeden;
+          kural motoru, e-Defter/yevmiye öğrenmesi, TCMB döviz kuru ve opsiyonel yerel Ollama ile
+          <strong>14 sütunlu (A:N) MF mahsup fişi</strong>ne dönüştürür.
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="#kurulum">Hızlı Başlangıç</a>
+          <a class="btn btn-outline" href="#ornek">Örnek Çıktıyı İncele</a>
+          <a class="btn btn-outline" href="https://github.com/taragay-mk/bank2luca/blob/main/docs/PORTABILITY.md" target="_blank" rel="noopener">Taşınabilirlik Rehberi</a>
+        </div>
+        <div class="hero-badges">
+          <span class="chip">Python 3.11 – 3.13</span>
+          <span class="chip">Decimal Kuruş Hassasiyeti</span>
+          <span class="chip">Linux · macOS · Windows</span>
+          <span class="chip">Yerel / Offline Mod</span>
+        </div>
+      </div>
+
+      <div class="terminal-card" aria-label="Örnek CLI çıktısı">
+        <div class="term-bar">
+          <div class="term-dots"><span></span><span></span><span></span></div>
+          <span>sirket_a / bank2luca</span>
+        </div>
+        <pre class="term-body"><span class="t-cmd">$ uv run bank2luca</span>
+<span class="t-dim">Keşif: 3 ekstre · 1 mizan · 1 e-Defter ZIP</span>
+<span class="t-dim">Aktif şirket: Örnek Teknoloji A.Ş.</span>
+
+<span class="t-key">Ön-Filtre &amp; Katman Dağılımı</span>
+  <span class="t-dim">BOOKED    26 satır  (defterde zaten var, atlandı)</span>
+  <span class="t-ok">RULE</span>      <span class="t-key">42 satır</span>  <span class="t-dim">(virman, POS, masraf, icra, stopaj)</span>
+  <span class="t-ok">CHART</span>     <span class="t-key">29 satır</span>  <span class="t-dim">(cari 120/320/131/331/159)</span>
+  <span class="t-ok">CACHE</span>     <span class="t-key">14 satır</span>  <span class="t-dim">(öğrenilen hafıza)</span>
+  <span class="t-warn">LLM</span>       <span class="t-key"> 3 satır</span>  <span class="t-dim">(Ollama + deterministik koruma)</span>
+  <span class="t-warn">FALLBACK</span>  <span class="t-key"> 1 satır</span>  <span class="t-dim">(999.99.999 inceleme raporu)</span>
+
+<span class="t-ok">✓</span> output/banka_luca_20261228.xlsx  <span class="t-dim">(dengeli, MF, 1 sayfa)</span>
+<span class="t-ok">✓</span> output/banka_inceleme_20261228.xlsx</pre>
+      </div>
+    </div>
+  </section>
+
+  <div class="stats-strip">
+    <div class="container stats-grid">
+      <div class="stat-item">
+        <div class="stat-val">70</div>
+        <div class="stat-lbl">TCMB 2026 Banka Kayıt Defteri</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-val">9</div>
+        <div class="stat-lbl">Gömülü Ekstre Profili</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-val">14</div>
+        <div class="stat-lbl">Sütun Luca MMP MF Fişi (400/sayfa)</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-val">4</div>
+        <div class="stat-lbl">Runtime Bağımlılığı (0 pandas)</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-val">177 / 90%</div>
+        <div class="stat-lbl">Sentetik Test &amp; Satır Kapsamı</div>
+      </div>
+    </div>
+  </div>
+
+  <section id="sorun">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-kicker">Neden bank2luca?</div>
+        <h2>Manuel ekstre işlemedeki tekrar ve riski sıfıra indirin</h2>
+        <p class="section-desc">
+          Her ay farklı formatlarda gelen banka ekstrelerini elle muhasebeleştirmek hem zaman kaybı
+          hem de çift kayıt, yanlış cari ve kur hatası riski doğurur.
+        </p>
+      </div>
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-icon">01</div>
+          <h3>Ekstre Temizlemeden Kaldığı Yerden Devam</h3>
+          <p>
+            Bir bankayı haftalık, başka bir bankayı aylık işleseniz bile ekstreleri elle
+            kırpmanıza gerek yoktur. <code>e-Defter &gt; Yevmiye &gt; 102 Muavin</code> içindeki
+            kayıtlı hareketler her <code>102.*</code> hesabı için <strong>1-1 tüketimli</strong>
+            olarak elenir; yalnızca henüz fişe girmemiş satırlar işlenir.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-icon">02</div>
+          <h3>Çoklu Banka &amp; Format Çeşitliliği</h3>
+          <p>
+            Sabit bir bankaya bağımlı değildir. Gömülü TOML profilleri, TCMB banka kodu/IBAN tanıma,
+            <code>cp1254/utf-8-sig</code> kodlama onarımı ve koordinat tabanlı dijital PDF okuyucuyla
+            birlikte çalışır.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-icon">03</div>
+          <h3>Veri Gizliliği &amp; Denetlenebilirlik</h3>
+          <p>
+            Müşteri verileri üçüncü parti bulut servislerine gönderilmez. Her eşleştirme kararı
+            kaynak katmanı, güven skoru ve Türkçe gerekçesiyle inceleme raporuna yazılır.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="mimari" class="alt">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-kicker">Eşleştirme Mimarisi</div>
+        <h2>5 katmanlı karar hattı — önce deterministik, en son yerel AI</h2>
+        <p class="section-desc">
+          Her banka hareketi yukarıdan aşağıya en güvenilir ve en hızlı katmandan geçirilir;
+          LLM yalnızca belirsiz kalan satırlarda devreye girer ve katı güvenlik duvarlarına tabidir.
+        </p>
+      </div>
+      <div class="layers">
+        <div class="layer-row">
+          <div class="layer-num">1</div>
+          <div>
+            <div class="layer-title">Defter &amp; İptal Ön-Filtresi</div>
+            <div class="layer-sub">booked · reversal_pair</div>
+          </div>
+          <div class="layer-desc">
+            <code>e-Defter &gt; Luca Yevmiye &gt; 102 Muavin</code> önceliğiyle her
+            <code>102.*</code> hesabı için <strong>(hesap, tarih, yön, tutar)</strong> bazında
+            1-1 tüketimli ön-filtre uygular. Haftalık/aylık karışık giriş sıklığında ekstre
+            temizliği gerektirmeden yalnızca işlenmemiş hareketleri ve ters işlem çiftlerini geçirir
+            (<code>--include-booked</code> ile ön-eleme kapatılabilir).
+          </div>
+          <span class="badge b-info">0 LLM · Ön-Eleme</span>
+        </div>
+
+        <div class="layer-row">
+          <div class="layer-num">2</div>
+          <div>
+            <div class="layer-title">Muhasebe Kural Motoru</div>
+            <div class="layer-sub">RULE · default + local TOML</div>
+          </div>
+          <div class="layer-desc">
+            Kendi hesap virmanı (<code>102↔102</code>), aynı gün parçalı transfer grup toplamı,
+            döviz alım/satım, POS tahsilatı &amp; AKPOS <code>KS:</code> komisyonu, ÖKC/POS bakım,
+            kredi, vadeli/stopaj, maaş, icra (<code>369.*</code>), teminat mektubu, vergi/SGK ve masraf kuralları.
+          </div>
+          <span class="badge b-ok">0 LLM · Deterministik</span>
+        </div>
+
+        <div class="layer-row">
+          <div class="layer-num">3</div>
+          <div>
+            <div class="layer-title">Hafıza &amp; Aktif Mizan</div>
+            <div class="layer-sub">CACHE · CHART</div>
+          </div>
+          <div class="layer-desc">
+            Geçmiş yevmiye/e-Defter öğrenmesi ve aktif mizan (kapalı hesaplar elenir) üzerinden
+            <code>120/320/131/331/431/159/195/335/336/340/360/361</code> carilerini sol-baş kelime
+            ve yazım hatası toleransıyla eşleştirir.
+          </div>
+          <span class="badge b-ok">0 LLM · Öğrenen</span>
+        </div>
+
+        <div class="layer-row">
+          <div class="layer-num">4</div>
+          <div>
+            <div class="layer-title">Opsiyonel Yerel Ollama</div>
+            <div class="layer-sub">LLM · --no-llm ile kapalı</div>
+          </div>
+          <div class="layer-desc">
+            Yalnızca eşleşmeyen satırlarda yerel Ollama çalışır. Yön/döviz/banka uyumu,
+            kapalı/ana hesap, öz-hesap ve sigorta poliçe iptal iadesi (<code>679.*</code>)
+            korumalarından geçmeyen öneriler reddedilir.
+          </div>
+          <span class="badge b-purple">Yerel · Guard Korumalı</span>
+        </div>
+
+        <div class="layer-row">
+          <div class="layer-num">5</div>
+          <div>
+            <div class="layer-title">Güvenli Fallback</div>
+            <div class="layer-sub">FALLBACK · 999.99.999</div>
+          </div>
+          <div class="layer-desc">
+            Emin olunmayan hiçbir hareket tahmini bir hesaba yazılmaz. Borç/alacak dengesi bozulmadan
+            <code>999.99.999</code> koduna atanır ve inceleme raporunda sarı satır olarak işaretlenir.
+          </div>
+          <span class="badge b-warn">Denetime Hazır</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="ozellikler">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-kicker">Ürün Özellikleri</div>
+        <h2>Gerçek muhasebe ofisi akışları için tasarlandı</h2>
+        <p class="section-desc">
+          Tek bir örnek dosyada çalışan script değil; çoklu şirket, çoklu banka ve denetim
+          gereksinimlerini karşılayan taşınabilir bir ürün mimarisi.
+        </p>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-icon">A</div>
+          <h3>Çoklu Şirket İzolasyonu (1 Klasör = 1 Şirket)</h3>
+          <p>
+            Her şirket kendi çalışma klasöründe izole <code>memory.json</code>,
+            <code>accounts_cache.json</code>, <code>output/</code> ve opsiyonel
+            <code>rules/local_rules.toml</code> dosyalarıyla çalışır. Şirkete özel
+            <code>[virman].tags</code> tanımlanabilir; yabancı şirkete ait ekstre karışırsa
+            otomatik uyarı verir.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-icon">B</div>
+          <h3>TCMB Günlük Kur &amp; Döviz Uyumu</h3>
+          <p>
+            Kuru eksik dövizli satırlarda <code>https://www.tcmb.gov.tr</code> bülteninden
+            (varsayılan: bir önceki iş günü) döviz alış kurunu çekip yerel önbellekte saklar.
+            <code>--no-tcmb</code> ile tamamen çevrimdışı çalışabilir.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-icon">C</div>
+          <h3>Akıllı PDF &amp; Eski .xls Okuma</h3>
+          <p>
+            Dijital PDF ekstreleri <code>pdfplumber</code> koordinatlarıyla ayrıştırır ve
+            yürüyen bakiye (running balance) doğrulama kapısından geçirir. Eski <code>.xls</code>
+            dosyalarını sistemde LibreOffice kuruluysa otomatik <code>.xlsx</code> formatına çevirir.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-icon">D</div>
+          <h3>Luca MMP Hazır Çıktı &amp; İnceleme Raporu</h3>
+          <p>
+            <code>MF</code> belge türlü, borç/alacak dengesi doğrulanmış, sayfa başı en fazla
+            <strong>400 satırlık</strong> <code>*_luca_*.xlsx</code> fişi ve tüm satırların
+            karar gerekçesini içeren <code>*_inceleme_*.xlsx</code> raporu üretir.
+          </p>
+        </div>
+      </div>
+
+      <div style="margin-top: 28px;">
+        <div class="section-kicker" style="margin-bottom: 6px;">9 Gömülü Ekstre Profili</div>
+        <div class="profiles-wrap">
+          <span class="profile-pill">standard</span>
+          <span class="profile-pill">signed_amount</span>
+          <span class="profile-pill">pdf_digital</span>
+          <span class="profile-pill">akbank_csv</span>
+          <span class="profile-pill">akpos_csv</span>
+          <span class="profile-pill">garanti_xlsx</span>
+          <span class="profile-pill">isbank_xlsx</span>
+          <span class="profile-pill">qnb_xlsx</span>
+          <span class="profile-pill">vakifbank_xlsx</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="ornek" class="alt">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-kicker">Sentetik Örnek Çıktı</div>
+        <h2>İnceleme raporu görünümü — her karar izlenebilir</h2>
+        <p class="section-desc">
+          Aşağıdaki satırlar tamamen sentetik örnek verilerdir. Filtre düğmeleriyle karar katmanlarını
+          inceleyebilirsiniz.
+        </p>
+      </div>
+
+      <div class="filter-bar" role="tablist" aria-label="Katman filtresi">
+        <button class="filter-btn active" data-filter="all">Tümü (7)</button>
+        <button class="filter-btn" data-filter="booked">BOOKED</button>
+        <button class="filter-btn" data-filter="rule">RULE</button>
+        <button class="filter-btn" data-filter="chart">CHART</button>
+        <button class="filter-btn" data-filter="llm">LLM</button>
+        <button class="filter-btn" data-filter="unmatched">FALLBACK</button>
+      </div>
+
+      <div class="table-wrap">
+        <table id="sample-table">
+          <thead>
+            <tr>
+              <th>Tarih</th>
+              <th>Yön</th>
+              <th style="text-align:right">Tutar</th>
+              <th>Açıklama (Temizlenmiş)</th>
+              <th>Hesap Kodu</th>
+              <th>Katman</th>
+              <th>İnceleme</th>
+              <th>Gerekçe</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-layer="booked">
+              <td class="mono">14.09.2026</td>
+              <td>ÇIKIŞ</td>
+              <td class="num">25.000,00 TRY</td>
+              <td>Örnek Tedarikçi Ltd. fatura ödemesi</td>
+              <td class="mono">102.01.0001</td>
+              <td><span class="badge b-info">BOOKED</span></td>
+              <td>HAYIR</td>
+              <td>Güncel defterde mevcut — atlandı (Fiş No: 00142)</td>
+            </tr>
+            <tr data-layer="rule">
+              <td class="mono">15.09.2026</td>
+              <td>ÇIKIŞ</td>
+              <td class="num">100.000,00 TRY</td>
+              <td>Ornek Teknoloji A.Ş. hesap aktarımı</td>
+              <td class="mono">331.01.0001</td>
+              <td><span class="badge b-ok">RULE</span></td>
+              <td>EVET</td>
+              <td>Aynı gün grup toplamı eşleşmesi (4 parça = 350.000,00 TRY)</td>
+            </tr>
+            <tr data-layer="rule">
+              <td class="mono">15.09.2026</td>
+              <td>GİRİŞ</td>
+              <td class="num">42.500,00 TRY</td>
+              <td>12345 nolu POS batch satış işlemleri</td>
+              <td class="mono">108.01.0002</td>
+              <td><span class="badge b-ok">RULE</span></td>
+              <td>HAYIR</td>
+              <td>Aktif 102 bankasına bağlı 108.* POS tahsilatı</td>
+            </tr>
+            <tr data-layer="rule">
+              <td class="mono">16.09.2026</td>
+              <td>ÇIKIŞ</td>
+              <td class="num">1.850,00 TRY</td>
+              <td>POS Yazılım Donanım Bakım Ücreti</td>
+              <td class="mono">780.01.0004</td>
+              <td><span class="badge b-ok">RULE</span></td>
+              <td>HAYIR</td>
+              <td>ÖKC / POS bakım gideri (780.* yaprak hesap)</td>
+            </tr>
+            <tr data-layer="chart">
+              <td class="mono">17.09.2026</td>
+              <td>ÇIKIŞ</td>
+              <td class="num">14.000,00 TRY</td>
+              <td>Ali Yılmaz vekalet avansı</td>
+              <td class="mono">159.01.0001</td>
+              <td><span class="badge b-ok">CHART</span></td>
+              <td>HAYIR</td>
+              <td>Mizan cari eşleşmesi (Av. unvan öneki normalize edildi)</td>
+            </tr>
+            <tr data-layer="llm">
+              <td class="mono">18.09.2026</td>
+              <td>GİRİŞ</td>
+              <td class="num">9.200,00 TRY</td>
+              <td>Kasko poliçe iptal iadesi</td>
+              <td class="mono">320.05.0012</td>
+              <td><span class="badge b-purple">LLM</span></td>
+              <td>EVET</td>
+              <td>Sigorta acentesi carisi (679.* hasar tazminatı engellendi)</td>
+            </tr>
+            <tr class="review-row" data-layer="unmatched">
+              <td class="mono">19.09.2026</td>
+              <td>ÇIKIŞ</td>
+              <td class="num">6.750,00 TRY</td>
+              <td>Açıklaması yetersiz transfer</td>
+              <td class="mono">999.99.999</td>
+              <td><span class="badge b-warn">FALLBACK</span></td>
+              <td><strong>EVET</strong></td>
+              <td>Eşleşen kural, hafıza kaydı veya güvenli LLM önerisi bulunamadı</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="table-note">
+        Not: Yukarıdaki tüm şirket, kişi, tutar ve hesap kodları yalnızca gösterim amaçlı sentetik verilerdir.
+      </div>
+    </div>
+  </section>
+
+  <section id="kurulum">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-kicker">Kurulum &amp; Kullanım</div>
+        <h2>3 adımda çalışmaya başlayın</h2>
+        <p class="section-desc">
+          Kaynak dosyalarınızı tek bir şirket klasörüne koyun; <code>bank2luca</code> hepsini
+          otomatik keşfeder, gerekiyorsa Ollama'yı algılar ve Luca'ya hazır çıktıyı üretir.
+        </p>
+      </div>
+
+      <div class="grid-3" style="margin-bottom: 30px;">
+        <div class="card">
+          <div class="card-icon">1</div>
+          <h3>Kaynak Dosyaları Klasöre Koyun</h3>
+          <p>
+            <strong>Zorunlu:</strong> Banka ekstreleri (<code>.xlsx</code>, <code>.csv</code>,
+            <code>.xls</code>, dijital <code>.pdf</code>).<br />
+            <strong>Önerilen:</strong> Güncel Luca <strong>Mizan</strong> (<code>.xlsx</code>)
+            + varsa <strong>e-Defter</strong> (<code>.xml/.zip</code>), Luca
+            <strong>Yevmiye</strong> (<code>.xlsx</code>) veya <strong>102 Muavin</strong>.
+            Kırpma gerekmez; defterde kayıtlı hareketler otomatik atlanır.<br />
+            <strong>Opsiyonel:</strong> <code>rules/local_rules.toml</code>.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-icon">2</div>
+          <h3>Opsiyonel Araçlar (LLM / .xls)</h3>
+          <p>
+            <strong>Yerel AI isterseniz:</strong> Ollama kurup şu öncelik sırasındaki
+            modellerden birini indirmeniz yeterli: <code>gemma4</code>, <code>qwen2.5</code>,
+            <code>qwen3</code>, <code>phi4-mini</code>, <code>llama3</code>. İstemiyorsanız
+            <code>--no-llm</code> ile sıfır AI çalışır.<br />
+            <strong>Eski <code>.xls</code> ekstreler:</strong> Linux, Windows 11 (<code>winget install TheDocumentFoundation.LibreOffice</code>) veya macOS'ta LibreOffice kuruluysa otomatik <code>.xlsx</code>'e çevrilir.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-icon">3</div>
+          <h3>Önizleyin, Çalıştırın, Kontrol Edin</h3>
+          <p>
+            Şirket klasöründe önce <code>uv run bank2luca --dry-run</code> ile katman
+            dağılımını görün, sonra <code>uv run bank2luca</code> çalıştırın.
+            <code>*_luca_*.xlsx</code> dosyasını yüklemeden önce
+            <code>*_inceleme_*.xlsx</code> raporundaki sarı (<code>EVET</code>) satırları
+            gözden geçirin.
+          </p>
+        </div>
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="pwd">Otomatik Keşif (PWD)</button>
+        <button class="tab-btn" data-tab="sub">Alt Komutlar</button>
+        <button class="tab-btn" data-tab="local">local_rules.toml (Çoklu Şirket)</button>
+      </div>
+
+      <div class="code-box">
+        <button class="copy-btn" type="button" id="copy-code">Kopyala</button>
+        <pre class="code-panel active" id="panel-pwd" style="margin:0">git clone https://github.com/taragay-mk/bank2luca.git
+cd bank2luca
+uv sync
+
+# Şirket klasöründe tam akış (ekstre + mizan + varsa e-Defter/yevmiye)
+uv run bank2luca
+
+# Diske yazmadan önizleme
+uv run bank2luca --dry-run
+
+# Tam deterministik / çevrimdışı mod (Ollama ve TCMB kapalı)
+uv run bank2luca --no-llm --no-tcmb
+
+# Defterde kayıtlı görünen satırları da yeniden işle
+uv run bank2luca --include-booked --force</pre>
+
+        <pre class="code-panel" id="panel-sub" style="margin:0"># Tek bir ekstreyi belirli profil ve hesap koduyla çalıştır
+uv run bank2luca run ekstre.csv -p signed_amount -b 102.XX.XXX -c mizan.xlsx
+
+# e-Defter XML/ZIP veya Luca Yevmiye XLSX dosyasından öğren
+uv run bank2luca learn yevmiye.xml edefter.zip luca_yevmiye.xlsx
+
+# Yeni banka profili şablonu oluştur
+uv run bank2luca profile-init ozel_banka --base standard -b 102.XX.XXX
+
+# Şirket hafızasını yedekle / birleştir
+uv run bank2luca export hafiza_yedek.json
+uv run bank2luca import hafiza_yedek.json</pre>
+
+        <pre class="code-panel" id="panel-local" style="margin:0"># sirket_a/rules/local_rules.toml (isteğe bağlı, git'e eklenmez)
+
+[virman]
+tags = ["VRMN"]   # Tam kelime olarak eşleşen şirket içi virman etiketi
+
+[[rules]]
+id = "kira_odeme"
+name = "Aylık Ofis Kira Ödemesi"
+priority = 15
+direction = "out"
+keywords = ["ofis kira", "dükkan kira"]
+account_code = "770.03.0001"
+confidence = 0.96
+review_required = false</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="guvenlik" class="alt">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-kicker">Güvenlik &amp; Mühendislik Standartları</div>
+        <h2>Yalın kod tabanı, kurumsal hijyen</h2>
+        <p class="section-desc">
+          Ölçülebilir kalite kapıları ve savunmacı tasarım ile uzun ömürlü, denetlenebilir bir araç.
+        </p>
+      </div>
+      <div class="grid-3">
+        <div class="card">
+          <h3>Güvenli XML &amp; ZIP Okuma</h3>
+          <p>
+            <code>safe_xml.py</code> DTD/ENTITY bildirimlerini reddeder (XXE koruması) ve iç içe
+            ZIP açımlarında 64 MiB akışlı boyut sınırı uygular.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Çıktı &amp; Enjeksiyon Koruması</h3>
+          <p>
+            Luca SQL hatalarına karşı problemli karakter temizliği, Excel formül enjeksiyonu
+            koruması, atomik dosya yazımı ve yol geçişi (path traversal) engelleri içerir.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Hafif Kurulum &amp; CI Kalite Kilidi</h3>
+          <p>
+            Sıfır <code>pandas</code>, yalnızca 4 bağımlılık (<code>Decimal</code> hesap),
+            Ubuntu (Python 3.11–3.13) + Windows 11 matrisinde CI, <code>C901 &lt;= 10</code>
+            ve <strong>177 test / %90 kapsam</strong>.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong>bank2luca</strong> v0.6.3 · MIT Lisansı · Copyright &copy; 2026 Ahmetcan Tekince
+      </div>
+      <div style="display:flex; gap:18px; flex-wrap:wrap;">
+        <a href="https://github.com/taragay-mk/bank2luca" target="_blank" rel="noopener">GitHub Repo</a>
+        <a href="https://github.com/taragay-mk/bank2luca/releases/latest" target="_blank" rel="noopener">Sürüm Notları</a>
+        <a href="https://github.com/taragay-mk/bank2luca/blob/main/docs/PORTABILITY.md" target="_blank" rel="noopener">PORTABILITY.md</a>
+        <a href="https://github.com/taragay-mk/bank2luca/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Katman filtresi
+    const filterBtns = document.querySelectorAll('.filter-btn');
+    const tableRows = document.querySelectorAll('#sample-table tbody tr');
+    filterBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        filterBtns.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        const target = btn.dataset.filter;
+        tableRows.forEach((row) => {
+          row.style.display = target === 'all' || row.dataset.layer === target ? '' : 'none';
+        });
+      });
+    });
+
+    // Kod sekmeleri
+    const tabBtns = document.querySelectorAll('.tab-btn');
+    const codePanels = document.querySelectorAll('.code-panel');
+    tabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        tabBtns.forEach((b) => b.classList.remove('active'));
+        codePanels.forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        const panel = document.getElementById('panel-' + btn.dataset.tab);
+        if (panel) panel.classList.add('active');
+      });
+    });
+
+    // Kopyalama düğmesi
+    const copyBtn = document.getElementById('copy-code');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const activePanel = document.querySelector('.code-panel.active');
+        if (!activePanel) return;
+        try {
+          await navigator.clipboard.writeText(activePanel.innerText.trim());
+          const orig = copyBtn.textContent;
+          copyBtn.textContent = 'Kopyalandı!';
+          setTimeout(() => { copyBtn.textContent = orig; }, 1600);
+        } catch {
+          copyBtn.textContent = 'Seçip kopyalayın';
+          setTimeout(() => { copyBtn.textContent = 'Kopyala'; }, 1600);
+        }
+      });
+    }
+  </script>
+</body>
+</html>

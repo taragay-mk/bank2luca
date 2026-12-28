@@ -83,3 +83,55 @@ def test_discover_directory_classifies_edefter_zip_and_skips_bad_zips(tmp_path: 
     discovered = discover_directory(tmp_path, max_depth=3)
     assert discovered.edefter_zips == (yevmiye_zip.resolve(),)
     assert yevmiye_zip.resolve() in discovered.journal_files
+
+
+def test_find_libreoffice_binary_cross_platform(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from bank2luca import auto_discover
+
+    # 1) Windows: PATH üzerinde soffice.com varsa öncelikli dönmeli
+    monkeypatch.setattr(auto_discover.sys, "platform", "win32")
+    monkeypatch.setattr(
+        auto_discover.shutil,
+        "which",
+        lambda name: r"C:\Tools\soffice.com" if name == "soffice.com" else None,
+    )
+    assert auto_discover.find_libreoffice_binary() == r"C:\Tools\soffice.com"
+
+    # 2) Windows: PATH boşsa ProgramFiles altındaki soffice.com bulunmalı
+    monkeypatch.setattr(auto_discover.shutil, "which", lambda _name: None)
+    prog_dir = tmp_path / "Program Files"
+    soffice_com = prog_dir / "LibreOffice" / "program" / "soffice.com"
+    soffice_com.parent.mkdir(parents=True)
+    soffice_com.write_bytes(b"")
+    monkeypatch.setenv("ProgramFiles", str(prog_dir))
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    assert auto_discover.find_libreoffice_binary() == str(soffice_com)
+
+    # 3) macOS: /Applications/LibreOffice.app/Contents/MacOS/soffice bulunmalı
+    monkeypatch.setattr(auto_discover.sys, "platform", "darwin")
+    real_is_file = Path.is_file
+    monkeypatch.setattr(
+        Path,
+        "is_file",
+        lambda self: (
+            True
+            if str(self) == "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+            else real_is_file(self)
+        ),
+    )
+    assert (
+        auto_discover.find_libreoffice_binary()
+        == "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+    )
+
+    # 4) Linux: LibreOffice yoksa None ve açıklayıcı uyarı dönmeli
+    monkeypatch.setattr(auto_discover.sys, "platform", "linux")
+    assert auto_discover.find_libreoffice_binary() is None
+    xls = tmp_path / "eski.xls"
+    xls.write_bytes(b"dummy")
+    converted, notes = auto_discover.convert_xls_files(tmp_path)
+    assert converted == []
+    assert any("LibreOffice bulunamadı" in note for note in notes)
