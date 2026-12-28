@@ -41,12 +41,12 @@ def test_tarafindan_transfer_extracts_counterparty_and_blocks_false_virman() -> 
         ]
     )
     raw = (
-        "ABC2026000000143/TÜRKİYE CUMHURİYETİ ZİRAAT BANKASI A.Ş.-0010-90001-378718 "
-        "sorgu numaralı DELTA TAHMIL TAHLIYE SANAYI TICARET LIMITED tarafından "
+        "ABC2026000000001/TÜRKİYE CUMHURİYETİ ZİRAAT BANKASI A.Ş.-0010-90001-100001 "
+        "sorgu numaralı ORNEK TAHMIL TAHLIYE SANAYI TICARET LIMITED tarafından "
         "ORNEK HOLDING LOJISTIK A.Ş. tarafına gelen EFT"
     )
     party, action = extract_transfer_parties(raw, own_company=own, direction="in")
-    assert "DELTA TAHMIL TAHLIYE" in party
+    assert "ORNEK TAHMIL TAHLIYE" in party
     assert action == "Gelen EFT"
 
     row = StatementRow(
@@ -78,7 +78,7 @@ def test_cross_bank_iban_3digit_collision_and_masked_card_cannot_virman() -> Non
         txn_date=date(2026, 9, 12),
         description=(
             "ORNEK HOLDING LOJISTIK A.S. HESABINDAN "
-            "TR620001200169700009102290 NO'LU DENEME KISI HESABINA EFT"
+            "TR000001200000000000002290 NO'LU DENEME KISI HESABINA EFT"
         ),
         amount=Decimal("-100000.00"),
         direction="out",
@@ -96,7 +96,7 @@ def test_cross_bank_iban_3digit_collision_and_masked_card_cannot_virman() -> Non
     row_card = StatementRow(
         row_index=2,
         txn_date=date(2026, 4, 30),
-        description="DİĞR 9792********6321 26/04/30 00 D.BED.",
+        description="DİĞR 0000********1234 26/04/30 00 D.BED.",
         amount=Decimal("-500000.00"),
         direction="out",
         currency="TRY",
@@ -140,8 +140,8 @@ def test_memory_lookup_blocks_mismatched_person_and_telecom_bill_key_clean() -> 
     assert picked is None or picked.account_code != "320.01.0001"
 
     bill = (
-        "9001594784 nolu OD**** ********* ******** ait 07.09.2026 Son Ödeme Tarihli "
-        "2609079001594784 Fatura No'lu 21.772,10 tutarında ORNEKTELEKOM Fatura Tahsilatı"
+        "1000000001 nolu OD**** ********* ******** ait 07.09.2026 Son Ödeme Tarihli "
+        "2609071000000001 Fatura No'lu 21.772,10 tutarında ORNEKTELEKOM Fatura Tahsilatı"
     )
     key = normalize_matching_key(bill)
     assert "ornektelekom" in key
@@ -155,13 +155,13 @@ def test_icra_369_permit_770_insurance_not_sgk_and_340_llm_guard() -> None:
             AccountInfo(code="360.01.0001", name="Ödenecek Vergiler", currency="TRY"),
             AccountInfo(code="361.01.0001", name="Ödenecek SGK Primleri", currency="TRY"),
             AccountInfo(code="770.02.0025", name="Ödenen Vergi Resim Harçlar", currency="TRY"),
-            AccountInfo(code="340.01.0020", name="Asil Holding Lojistik Ltd.Şti.", currency="TRY"),
+            AccountInfo(code="340.01.0020", name="Ornek Holding Lojistik Ltd.Şti.", currency="TRY"),
         ]
     )
     row_icra = StatementRow(
         row_index=1,
         txn_date=date(2026, 8, 10),
-        description="ORNEK PERSONEL 2026 İCRA ÖDEMESİ DÖRTYOL VERGİ DAİRESİ MÜDÜRLÜĞÜ",
+        description="ORNEK PERSONEL 2026 İCRA ÖDEMESİ ORNEK VERGİ DAİRESİ MÜDÜRLÜĞÜ",
         amount=Decimal("-36000.00"),
         direction="out",
         currency="TRY",
@@ -183,7 +183,7 @@ def test_icra_369_permit_770_insurance_not_sgk_and_340_llm_guard() -> None:
     # LLM'in alakasız 340.* cari önerisi reddedilmeli
     bad_llm = MatchDecision(
         account_code="340.01.0020",
-        account_name="Asil Holding Lojistik Ltd.Şti.",
+        account_name="Ornek Holding Lojistik Ltd.Şti.",
         source="llm",
         confidence=0.80,
         reason="bad",
@@ -295,7 +295,7 @@ def test_antrepo_not_repo_102_fx_no_cari_warning_corporate_card_and_utility_bill
     row_card = StatementRow(
         row_index=4,
         txn_date=date(2026, 4, 30),
-        description="DİĞR 9792********6321 26/04/30 00 D.BED.",
+        description="DİĞR 0000********1234 26/04/30 00 D.BED.",
         amount=Decimal("-500000.00"),
         direction="out",
         currency="TRY",

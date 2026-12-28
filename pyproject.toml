@@ -9,11 +9,13 @@ description = "Convert Turkish bank statements into Luca MMP 14-column accountin
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Ahmetcan Tekince" }]
+license = { file = "LICENSE" }
 keywords = ["luca", "mmp", "bank", "accounting", "muhasebe", "edefter", "turkey"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Financial and Insurance Industry",
+    "License :: OSI Approved :: MIT License",
     "Natural Language :: Turkish",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
@@ -28,6 +30,12 @@ dependencies = [
     "rich>=13.7",
     "pdfplumber>=0.11",
 ]
+
+[project.urls]
+Homepage = "https://github.com/taragay-mk/bank2luca"
+Repository = "https://github.com/taragay-mk/bank2luca"
+Issues = "https://github.com/taragay-mk/bank2luca/issues"
+Changelog = "https://github.com/taragay-mk/bank2luca/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [

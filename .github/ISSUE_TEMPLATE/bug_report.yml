@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a bug using synthetic reproduction data only.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy reminder:** Do not attach real bank statements, IBANs, VKN/TCKNs, or e-Defter files. Use synthetic examples only.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened vs. what you expected?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Synthetic Reproduction
+      description: Command, profile, and synthetic sample rows that reproduce the issue.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "bank2luca 0.4.0, Python 3.12, Linux / macOS / Windows 11"
+    validations:
+      required: true

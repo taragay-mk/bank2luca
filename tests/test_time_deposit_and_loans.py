@@ -136,7 +136,7 @@ def test_garanti_non_leaf_ban_loan_number_and_masked_card() -> None:
     card_row = StatementRow(
         row_index=3,
         txn_date=date(2026, 8, 22),
-        description="DİĞR 9792********6321 26/04/30 00 D.BED",
+        description="DİĞR 0000********1234 26/04/30 00 D.BED",
         amount=Decimal("-12500.00"),
         direction="out",
     )

@@ -108,8 +108,8 @@ def test_universal_cleaner_preserves_fx_amounts_and_handles_all_bank_noise() -> 
     assert "6126-0338173" not in cleaned_fx
     assert "İŞCEP" not in cleaned_fx
     # 2) Tutar + TRY ÜZ. ve H26... referansı temizlenir, ÜCRET/BSMV korunur
-    assert remove_noise("ÜCRET H2611389526242 125000,00 TRY ÜZ.") == "ÜCRET"
-    assert remove_noise("BSMV H2610285320081 7,98 TRY ÜZ.") == "BSMV"
+    assert remove_noise("ÜCRET H0000000000001 125000,00 TRY ÜZ.") == "ÜCRET"
+    assert remove_noise("BSMV H0000000000002 7,98 TRY ÜZ.") == "BSMV"
     # 3) İşbank * ayırıcı
     assert "*" not in remove_noise("INV2026-100*ORNEK AGRO*H2610283174918")
     # 4) VakıfBank sorgu numaralı ve QNB boş VADE TARİHİ:
@@ -158,14 +158,14 @@ def test_concise_luca_display_cleaning_and_kept_context() -> None:
     # ÜCRET ve BSMV işlem türü korunur (bank_fee kuralıyla bile)
     assert (
         format_standardized_description(
-            "ÜCRET H2611389526242 125000,00 TRY ÜZ.",
+            "ÜCRET H0000000000001 125000,00 TRY ÜZ.",
             rule_id="bank_fee",
         )
         == "ÜCRET"
     )
     assert (
         format_standardized_description(
-            "BSMV H2610285320081 7,98 TRY ÜZ.",
+            "BSMV H0000000000002 7,98 TRY ÜZ.",
             rule_id="bank_fee",
         )
         == "BSMV"
