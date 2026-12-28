@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import re
 import warnings
 from collections.abc import Sequence
@@ -120,7 +121,7 @@ def parse_date(
     return None
 
 
-def _normalize_numeric_text(text: str) -> str:
+def _normalize_numeric_text(text: str, *, allow_thousands_dot: bool = True) -> str:
     """Türkçe veya uluslararası sayı metnini `Decimal` uyumlu dizeye dönüştürür."""
     cleaned = CURRENCY_SUFFIX_RE.sub("", text.replace("\xa0", " "))
     cleaned = cleaned.replace(" ", "")
@@ -136,7 +137,7 @@ def _normalize_numeric_text(text: str) -> str:
         return cleaned.replace(",", "")
     if cleaned.count(".") > 1:
         return cleaned.replace(".", "")
-    if cleaned.count(".") == 1 and len(cleaned.split(".", 1)[1]) == 3:
+    if allow_thousands_dot and cleaned.count(".") == 1 and len(cleaned.split(".", 1)[1]) == 3:
         # 1.250 gibi binlik ayırıcı olma ihtimali (kesirli tutarlarda genelde 2 hane kullanılır)
         integer_part = cleaned.split(".", 1)[0].lstrip("+-")
         if integer_part and integer_part != "0":
@@ -144,7 +145,12 @@ def _normalize_numeric_text(text: str) -> str:
     return cleaned
 
 
-def parse_turkish_decimal(value: Any, default: Decimal | None = None) -> Decimal | None:
+def parse_turkish_decimal(
+    value: Any,
+    default: Decimal | None = None,
+    *,
+    allow_thousands_dot: bool = True,
+) -> Decimal | None:
     """Türkçe sayı biçimini (`1.234,56`, `-850,00`, `(100,00)`) `Decimal` olarak ayrıştırır."""
     if value is None or isinstance(value, bool):
         return default
@@ -158,7 +164,7 @@ def parse_turkish_decimal(value: Any, default: Decimal | None = None) -> Decimal
     negative = raw.startswith("(") and raw.endswith(")")
     if negative:
         raw = raw[1:-1].strip()
-    normalized = _normalize_numeric_text(raw)
+    normalized = _normalize_numeric_text(raw, allow_thousands_dot=allow_thousands_dot)
     if not normalized:
         return default
     try:
@@ -181,15 +187,33 @@ def clean_reference(value: Any) -> str:
     return clean_doc_no(value)
 
 
+def _trim_incomplete_utf8_tail(sample: bytes) -> bytes:
+    """64 KiB sınırında bölünmüş çok baytlı UTF-8 karakterinin eksik kuyruğunu kırpar."""
+    if not sample or sample[-1] < 0x80:
+        return sample
+    idx = len(sample) - 1
+    while idx >= 0 and (sample[idx] & 0xC0) == 0x80:
+        idx -= 1
+    if idx < 0:
+        return sample
+    lead = sample[idx]
+    expected_len = 4 if lead >= 0xF0 else (3 if lead >= 0xE0 else (2 if lead >= 0xC0 else 1))
+    if len(sample) - idx < expected_len:
+        return sample[:idx]
+    return sample
+
+
 def detect_csv_encoding(path: Path, preferred: str = "utf-8-sig") -> str:
     """CSV dosyası için `utf-8-sig` veya `cp1254` kodlamasını belirler."""
-    sample = path.read_bytes()[:65536]
+    with path.open("rb") as handle:
+        raw_sample = handle.read(65536)
     candidates = [preferred, "utf-8-sig", "cp1254"]
     seen: set[str] = set()
     for enc in candidates:
         if enc in seen:
             continue
         seen.add(enc)
+        sample = _trim_incomplete_utf8_tail(raw_sample) if "utf-8" in enc.lower() else raw_sample
         try:
             sample.decode(enc)
             return enc
@@ -224,10 +248,20 @@ def read_csv_rows(
     chosen_encoding = detect_csv_encoding(path, preferred=encoding)
     raw_text = repair_turkish_mojibake(path.read_text(encoding=chosen_encoding, errors="replace"))
     chosen_delim = delimiter or detect_csv_delimiter(raw_text)
-    if delimiter and raw_text and raw_text.splitlines()[0].count(delimiter) == 0:
+    first_non_empty = next((ln for ln in raw_text.splitlines() if ln.strip()), "")
+    if delimiter and first_non_empty and first_non_empty.count(delimiter) == 0:
         chosen_delim = detect_csv_delimiter(raw_text, preferred=delimiter)
-    reader = csv.reader(raw_text.splitlines(), delimiter=chosen_delim)
+    reader = csv.reader(io.StringIO(raw_text, newline=""), delimiter=chosen_delim)
     return [[cell.strip() for cell in row] for row in reader if any(cell.strip() for cell in row)]
+
+
+def _read_sheet_rows(ws: Any) -> list[list[Any]]:
+    ws.reset_dimensions()
+    rows: list[list[Any]] = []
+    for row in ws.iter_rows(values_only=True):
+        if any(cell is not None and str(cell).strip() != "" for cell in row):
+            rows.append(list(row))
+    return rows
 
 
 def read_xlsx_rows(path: Path, sheet_name: str | None = None) -> list[list[Any]]:
@@ -243,12 +277,28 @@ def read_xlsx_rows(path: Path, sheet_name: str | None = None) -> list[list[Any]]
             ws = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
             if ws is None:
                 return []
-            ws.reset_dimensions()
-            rows: list[list[Any]] = []
-            for row in ws.iter_rows(values_only=True):
-                if any(cell is not None and str(cell).strip() != "" for cell in row):
-                    rows.append(list(row))
-            return rows
+            return _read_sheet_rows(ws)
+        finally:
+            wb.close()
+
+
+def read_xlsx_all_sheets(path: Path) -> list[tuple[str, list[list[Any]]]]:
+    """XLSX dosyasındaki tüm sayfaları `(sheet_name, rows)` listesi olarak okur."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Workbook contains no default style.*",
+            category=UserWarning,
+        )
+        wb = load_workbook(filename=path, read_only=True, data_only=True)
+        try:
+            sheets: list[tuple[str, list[list[Any]]]] = []
+            for name in wb.sheetnames:
+                ws = wb[name]
+                rows = _read_sheet_rows(ws)
+                if rows:
+                    sheets.append((name, rows))
+            return sheets
         finally:
             wb.close()
 

@@ -15,6 +15,7 @@ from typing import Any
 
 from bank2luca import __version__
 from bank2luca.safe_xml import parse_safe_xml
+from bank2luca.workspace import atomic_write_text
 
 DEFAULT_TCMB_TIMEOUT = 5.0
 MAX_TCMB_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
@@ -159,9 +160,10 @@ class TcmbRateClient:
             },
             "date_map": dict(sorted(self._date_map.items())),
         }
-        tmp_path = self.cache_path.with_suffix(f"{self.cache_path.suffix}.tmp")
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_path.replace(self.cache_path)
+        atomic_write_text(
+            self.cache_path,
+            json.dumps(payload, ensure_ascii=False, indent=2),
+        )
 
     def _record_failure(self) -> None:
         self._consecutive_failures += 1

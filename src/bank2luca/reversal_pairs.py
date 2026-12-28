@@ -29,12 +29,15 @@ def strip_reversal_prefix(text: str) -> str:
 def _is_matching_refund_pair(rev_row: StatementRow, orig_row: StatementRow) -> bool:
     if abs((rev_row.txn_date - orig_row.txn_date).days) > 1 or orig_row.direction != "out":
         return False
-    if rev_row.counterparty and orig_row.counterparty:
-        rev_tokens = extract_distinctive_tokens(rev_row.counterparty)
-        orig_tokens = extract_distinctive_tokens(orig_row.counterparty)
-        if rev_tokens and orig_tokens and not (rev_tokens & orig_tokens):
-            return False
-    return True
+    rev_tokens = extract_distinctive_tokens(rev_row.counterparty) if rev_row.counterparty else set()
+    orig_tokens = (
+        extract_distinctive_tokens(orig_row.counterparty) if orig_row.counterparty else set()
+    )
+    if rev_tokens and orig_tokens:
+        return bool(rev_tokens & orig_tokens)
+    rev_ref = rev_row.reference.strip()
+    orig_ref = orig_row.reference.strip()
+    return bool(rev_ref and orig_ref and rev_ref == orig_ref)
 
 
 def is_matching_reversal_pair(
@@ -45,6 +48,8 @@ def is_matching_reversal_pair(
 ) -> bool:
     """İki satırın birbirini sıfırlayan ters işlem / masraf iptal / iade çifti olup olmadığını."""
     if orig_row.direction == rev_row.direction:
+        return False
+    if (orig_row.currency or "TRY").upper() != (rev_row.currency or "TRY").upper():
         return False
     if abs((rev_row.txn_date - orig_row.txn_date).days) > 1:
         return False

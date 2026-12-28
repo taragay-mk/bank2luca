@@ -31,6 +31,32 @@ MIN_DIGITAL_TEXT_CHARS = 40
 BALANCE_TOLERANCE = Decimal("0.01")
 _WHITESPACE_RE = re.compile(r"\s+")
 _CURRENCY_SUFFIX_RE = re.compile(r"\s*(?:TL|TRY|USD|EUR|GBP|CHF)\b", re.IGNORECASE)
+_CURRENCY_NORM_MAP = {
+    "TL": "TRY",
+    "TRY": "TRY",
+    "₺": "TRY",
+    "USD": "USD",
+    "$": "USD",
+    "EUR": "EUR",
+    "€": "EUR",
+    "GBP": "GBP",
+    "£": "GBP",
+    "CHF": "CHF",
+}
+_HEADER_CURRENCY_LABEL_RE = re.compile(
+    r"(?:para\s*birimi|d[öo]viz\s*cinsi|hesap\s*d[öo]viz(?:\s*cinsi)?|"
+    r"hesap\s*t[üu]r[üu]|currency)\s*[:=\-]?\s*(TL|TRY|USD|EUR|GBP|CHF|₺|€|\$|£)",
+    re.IGNORECASE,
+)
+_AMOUNT_CURRENCY_RE = re.compile(
+    r"[+-]?\d[\d.,]*\s*(?:(TL|TRY|USD|EUR|GBP|CHF)\b|(₺|€|\$|£))|(₺|€|\$|£)\s*[+-]?\d[\d.,]*",
+    re.IGNORECASE,
+)
+_FX_MENTION_RE = re.compile(r"\b(?:USD|EUR|GBP|CHF)\b|[€$£]", re.IGNORECASE)
+_PDF_FX_UNRESOLVED_WARNING = (
+    "PDF'de döviz kodu/sembolü algılandı ancak para birimi kesinleştirilemedi — "
+    "satırları kontrol edin."
+)
 
 DATE_TOKEN_RE = PDF_DATE_TOKEN_RE
 AMOUNT_TOKEN_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:\.\d{3})+,\d{1,4}|\d+,\d{1,4}|\d+\.\d{2,4}|\d+)$")
@@ -131,6 +157,49 @@ def parse_pdf_amount(raw: str) -> Decimal | None:
     return parse_turkish_decimal(cleaned)
 
 
+def _normalize_currency_token(raw: str) -> str | None:
+    key = raw.strip().upper()
+    return _CURRENCY_NORM_MAP.get(key)
+
+
+def _extract_currency_tokens_from_amounts(text: str) -> set[str]:
+    found: set[str] = set()
+    for match in _AMOUNT_CURRENCY_RE.finditer(text or ""):
+        token = match.group(1) or match.group(2) or match.group(3) or ""
+        norm = _normalize_currency_token(token)
+        if norm:
+            found.add(norm)
+    return found
+
+
+def _detect_pdf_currency(text: str) -> tuple[str, bool]:
+    label_hits: set[str] = set()
+    for match in _HEADER_CURRENCY_LABEL_RE.finditer(text or ""):
+        norm = _normalize_currency_token(match.group(1))
+        if norm:
+            label_hits.add(norm)
+    if len(label_hits) == 1:
+        return next(iter(label_hits)), True
+    if len(label_hits) > 1:
+        return "TRY", False
+
+    amount_hits = _extract_currency_tokens_from_amounts(text)
+    if len(amount_hits) == 1:
+        return next(iter(amount_hits)), True
+    return "TRY", False
+
+
+def _resolve_anchor_currency(
+    anchor: _AnchorRow,
+    header_currency: str,
+    header_explicit: bool,
+) -> tuple[str, bool]:
+    line_hits = _extract_currency_tokens_from_amounts(_line_text(anchor.raw_words))
+    if len(line_hits) == 1:
+        return next(iter(line_hits)), True
+    return header_currency, header_explicit
+
+
 def _extract_pdf_metadata(text: str) -> dict[str, Any]:
     iban_m = SPLIT_IBAN_RE.search(text)
     iban = normalize_iban(iban_m.group(0)) if iban_m else ""
@@ -141,10 +210,13 @@ def _extract_pdf_metadata(text: str) -> dict[str, Any]:
     wd_m = TOTAL_WITHDRAW_RE.search(text)
     dp_m = TOTAL_DEPOSIT_RE.search(text)
     ob_m = OPENING_BAL_RE.search(text)
+    header_currency, currency_explicit = _detect_pdf_currency(text)
     return {
         "iban": iban,
         "account_number": account_no,
         "own_company": own_company,
+        "currency": header_currency,
+        "currency_explicit": currency_explicit,
         "total_withdrawals": parse_pdf_amount(wd_m.group(1)) if wd_m else None,
         "total_deposits": parse_pdf_amount(dp_m.group(1)) if dp_m else None,
         "opening_balance": parse_pdf_amount(ob_m.group(1)) if ob_m else None,
@@ -605,6 +677,7 @@ def read_pdf_statement(path: Path) -> PdfReadResult:
         all_anchors.reverse()
 
     rows: list[StatementRow] = []
+    unresolved_fx = False
     for idx, anchor in enumerate(all_anchors, start=1):
         raw_desc = " ".join(p for p in anchor.desc_parts if p).strip()
         direction = "out" if anchor.amount < 0 else "in"
@@ -614,6 +687,13 @@ def read_pdf_statement(path: Path) -> PdfReadResult:
             direction=direction,
         )
         _, fx_rate = extract_exchange_rate(raw_desc)
+        row_currency, row_currency_explicit = _resolve_anchor_currency(
+            anchor,
+            meta["currency"],
+            meta["currency_explicit"],
+        )
+        if not row_currency_explicit and _FX_MENTION_RE.search(_line_text(anchor.raw_words)):
+            unresolved_fx = True
         rows.append(
             StatementRow(
                 row_index=idx,
@@ -621,12 +701,13 @@ def read_pdf_statement(path: Path) -> PdfReadResult:
                 description=raw_desc,
                 amount=anchor.amount,
                 direction=direction,  # type: ignore[arg-type]
-                currency="TRY",
+                currency=row_currency,
                 balance=anchor.balance,
                 counterparty=party,
                 sanitized_description=clean_desc,
                 exchange_rate=fx_rate,
                 source_file=path.name,
+                currency_explicit=row_currency_explicit,
             )
         )
 
@@ -637,6 +718,10 @@ def read_pdf_statement(path: Path) -> PdfReadResult:
         total_deposits=meta["total_deposits"],
         statement_name=path.name,
     )
+    if (
+        unresolved_fx or (not meta["currency_explicit"] and _FX_MENTION_RE.search(first_text))
+    ) and _PDF_FX_UNRESOLVED_WARNING not in warnings:
+        warnings.append(_PDF_FX_UNRESOLVED_WARNING)
     return PdfReadResult(
         rows=validated,
         header_text=first_text,

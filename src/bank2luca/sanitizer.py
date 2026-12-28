@@ -143,7 +143,9 @@ def extract_exchange_rate(text: str) -> tuple[str | None, Decimal | None]:
         return None, None
     snippet = MULTI_SPACE_RE.sub(" ", match.group(0)).strip()
     num_match = RATE_NUMBER_RE.search(snippet)
-    rate = parse_turkish_decimal(num_match.group(0)) if num_match else None
+    rate = (
+        parse_turkish_decimal(num_match.group(0), allow_thousands_dot=False) if num_match else None
+    )
     return snippet, rate
 
 

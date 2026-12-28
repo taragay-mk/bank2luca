@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -173,7 +174,7 @@ def normalize_doc_no(value: Any) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
-        if value != value:  # NaN
+        if not math.isfinite(value):
             return ""
         return str(int(value)) if value.is_integer() else _format_decimal_plain(Decimal(str(value)))
     if isinstance(value, Decimal):

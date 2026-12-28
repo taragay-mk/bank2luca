@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -192,27 +193,36 @@ def _unique_archive_path(xls_path: Path) -> Path:
 
 
 def _run_libreoffice_convert(soffice: str, xls_path: Path) -> Path | None:
-    try:
-        subprocess.run(
-            [
-                soffice,
-                "--headless",
-                "--convert-to",
-                "xlsx",
-                "--outdir",
-                str(xls_path.parent),
-                str(xls_path),
-            ],
-            check=False,
-            timeout=60,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except subprocess.TimeoutExpired:
-        return None
-    out_xlsx = xls_path.with_suffix(".xlsx")
-    if not out_xlsx.is_file():
-        return None
+    resolved_input = xls_path.resolve()
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_dir_path = Path(tmp_dir)
+        input_path = tmp_dir_path / f"input{resolved_input.suffix}"
+        try:
+            shutil.copy2(resolved_input, input_path)
+            proc = subprocess.run(
+                [
+                    soffice,
+                    "--headless",
+                    "--convert-to",
+                    "xlsx",
+                    "--outdir",
+                    str(tmp_dir_path),
+                    str(input_path),
+                ],
+                check=False,
+                timeout=60,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if proc.returncode != 0:
+            return None
+        tmp_out = tmp_dir_path / f"{input_path.stem}.xlsx"
+        if not tmp_out.is_file():
+            return None
+        out_xlsx = xls_path.with_suffix(".xlsx")
+        shutil.move(str(tmp_out), str(out_xlsx))
     xls_path.rename(_unique_archive_path(xls_path))
     return out_xlsx
 
@@ -416,7 +426,8 @@ def _detect_csv_bank_profile(path: Path, header_blob: str) -> str | None:
     if "ac klama" in header_blob:
         return "akpos_csv"
     try:
-        sample = path.read_bytes()[:4096].decode("utf-8-sig", errors="replace")
+        with path.open("rb") as handle:
+            sample = handle.read(4096).decode("utf-8-sig", errors="replace")
     except OSError:
         return "akbank_csv"
     delim = detect_csv_delimiter(sample, preferred=";")
