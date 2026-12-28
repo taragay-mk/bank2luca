@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -83,13 +84,52 @@ def _should_skip_file(path: Path) -> bool:
     return any(marker in low_name for marker in OUTPUT_MARKERS)
 
 
+def _windows_libreoffice_candidates() -> list[Path]:
+    roots: list[Path] = []
+    for env_key in ("ProgramFiles", "ProgramFiles(x86)"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            roots.append(Path(raw))
+    if not roots:
+        roots.extend([Path(r"C:\Program Files"), Path(r"C:\Program Files (x86)")])
+    candidates: list[Path] = []
+    for root in roots:
+        candidates.append(root / "LibreOffice" / "program" / "soffice.com")
+        candidates.append(root / "LibreOffice" / "program" / "soffice.exe")
+    return candidates
+
+
+def find_libreoffice_binary() -> str | None:
+    """Linux, Windows 11 ve macOS üzerinde headless LibreOffice çalıştırıcısını bulur."""
+    if sys.platform == "win32":
+        for name in ("soffice.com", "soffice", "libreoffice"):
+            found = shutil.which(name)
+            if found:
+                return found
+        for candidate in _windows_libreoffice_candidates():
+            if candidate.is_file():
+                return str(candidate)
+        return None
+
+    for name in ("libreoffice", "soffice"):
+        found = shutil.which(name)
+        if found:
+            return found
+
+    if sys.platform == "darwin":
+        mac_app = Path("/Applications/LibreOffice.app/Contents/MacOS/soffice")
+        if mac_app.is_file():
+            return str(mac_app)
+    return None
+
+
 def convert_xls_files(
     root: Path,
     *,
     max_depth: int = 3,
     dry_run: bool = False,
 ) -> tuple[list[Path], list[str]]:
-    """Linux'ta LibreOffice varsa `.xls` dosyalarını `.xlsx`'e çevirip arşivler."""
+    """LibreOffice varsa `.xls` dosyalarını Linux/Windows/macOS'ta `.xlsx`'e çevirip arşivler."""
     converted: list[Path] = []
     notes: list[str] = []
     resolved = root.resolve()
@@ -100,11 +140,10 @@ def convert_xls_files(
     if not xls_files:
         return converted, notes
 
-    is_linux = sys.platform.startswith("linux")
-    soffice = (shutil.which("libreoffice") or shutil.which("soffice")) if is_linux else None
+    soffice = find_libreoffice_binary()
     if not soffice:
         notes.append(
-            "LibreOffice bulunamadı / Windows ortamı: .xls dosyasını .xlsx olarak kaydedin"
+            "LibreOffice bulunamadı: .xls dosyasını .xlsx olarak kaydedin veya LibreOffice kurun"
         )
         return converted, notes
 

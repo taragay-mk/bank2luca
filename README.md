@@ -72,6 +72,25 @@ uv run bank2luca import hafiza_yedek.json
 | `--no-tcmb` | TCMB kur sorgusunu kapatır (tam offline mod) |
 | `--tcmb-date-mode` | `prev-business-day` (varsayılan) veya `same-day` |
 
+### Ekstre Temizlemeden Kaldığı Yerden Devam (Booked Ledger Ön-Filtresi)
+
+Bazı bankalar haftalık, bazıları aylık veya farklı sıklıkta işlendiğinde ekstreleri elle kırpmanıza gerek yoktur. Klasörde e-Defter XML/ZIP, Luca Yevmiye XLSX veya `102` Muavin XLSX bulunduğunda `bank2luca` (`e-Defter > Yevmiye > Muavin` önceliğiyle) her `102.*` hesabı için `(hesap, tarih, yön, tutar)` bazında **1-1 tüketimli (`multiset`)** eşleştirme yapar:
+
+- Defterde zaten kayıtlı olan hareketler **atlandı (`booked`)** olarak inceleme raporuna düşer (`Fiş No` bilgisiyle); **yalnızca henüz fişe girmemiş hareketler** Luca fişine yazılır.
+- Aynı gün ve aynı tutarda birden fazla hareket varsa (ör. ikisinden yalnızca biri işlenmişse) **yalnızca kayıtlı olan 1 satır** atlanır, diğeri işlenir.
+- `--include-booked` bayrağı verildiğinde bu ön-eleme kapanır; ancak defter indeksi çapraz `102.*` virman ve parçalı (FAST) grup-toplamı eşleştirmesi için arka planda kullanılmaya devam eder.
+
+### Pratik Kullanım İpuçları (Kaynaklar & Ön Kurulum)
+
+1. **Tek şirket klasörüne şunları koyun (`1 klasör = 1 şirket`):**
+   - **Zorunlu:** Banka ekstreleri (`.xlsx`, `.csv`, `.xls` veya dijital `.pdf`).
+   - **Şiddetle önerilen:** Güncel Luca **Mizan** (`.xlsx`) — açık `102.*`, cari, POS, stopaj ve masraf hesapları buradan seçilir.
+   - **Önerilen (öğrenme + kaldığı yerden devam):** **e-Defter** Yevmiye (`.xml`/`.zip`), Luca **Yevmiye** (`.xlsx`) veya **`102` Muavin** (`.xlsx`). Ekstreleri elle kırpmanız gerekmez.
+   - **Opsiyonel:** `rules/local_rules.toml` (şirkete özel kural ezme ve `[virman].tags`).
+2. **LLM (yapay zeka) isterseniz:** Yerel [Ollama](https://ollama.com) kurup öncelik sırasıyla desteklenen modellerden birini indirmeniz yeterli (`gemma4`, `qwen2.5`, `qwen3`, `phi4-mini`, `llama3`). Araç `/api/tags` üzerinden uygun modeli otomatik seçer; kapalıysa yerelde başlatmayı dener veya deterministik modda devam eder. LLM istemiyorsanız hiçbir şey kurmanıza gerek yok (`--no-llm`).
+3. **Eski `.xls` ekstreler için:** Linux, Windows 11 veya macOS'ta **LibreOffice** kuruluysa otomatik `.xlsx` formatına dönüştürülür (Windows 11'de `winget install TheDocumentFoundation.LibreOffice`, `soffice.com` otomatik bulunur).
+4. **Önerilen çalıştırma sırası:** Önce `uv run bank2luca --dry-run` ile katman dağılımını kontrol edin, ardından `uv run bank2luca` çalıştırın. `output/*_luca_*.xlsx` dosyasını Luca'ya aktarmadan önce `output/*_inceleme_*.xlsx` içindeki sarı (`EVET`) satırları inceleyin.
+
 ### Çoklu Şirket ve Yerel Kurallar (`rules/local_rules.toml`)
 
 Her şirket için ayrı bir çalışma klasörü (`PWD`) kullanın; `data/memory.json`, `data/accounts_cache.json`, `output/` ve opsiyonel `rules/local_rules.toml` dosyaları tamamen klasör bazlı izole edilir. Yerel `rules/local_rules.toml` dosyasında `[virman]` → `tags = ["VRMN"]` ile şirkete özel tam-kelime virman etiketi tanımlayabilir veya aynı `id` ile varsayılan kuralları ezebilirsiniz. Farklı şirkete ait bir ekstre yanlışlıkla aynı klasöre karışırsa otomatik uyarı verilir. Ayrıntılar ve örnek dizin ağacı için [docs/PORTABILITY.md](docs/PORTABILITY.md#6-çoklu-şirket-kullanımı-1-klasör--1-şirket-izolasyonu) bölümüne bakın.
