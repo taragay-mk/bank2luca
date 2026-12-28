@@ -2,6 +2,15 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.13] - 2026-12-29
+
+### Fixed
+- `booked_ledger.py`: Flag every statement row touching an `(account, date, direction, amount)` bucket where an unpaired authoritative ledger entry and an unpaired prior-output entry coexist without conflicting non-empty distinctive tokens (preventing silent suppression after edited/blank Luca imports) with `review_required=True` and `"Defter ve önceki çıktı eşleştirilemedi (1 veya 2 işlem belirsiz) — banka ekstresi ile kontrol gerekli"`.
+- `pipeline.py`, `cli_render.py`: Included flagged `booked` rows in `PipelineResult.review_count` (scanning `[*active_review_items, *booked_decisions]`) and highlighted summary rows with `result.review_count > 0` in bold yellow so the CLI immediately points users to `Inceleme_Raporu.xlsx`.
+
+### Tests
+- `tests/test_v0611_booked_and_reversal_safety.py`: Added blank and generic-edited (`"EFT ODEME"`) import regression tests plus `review_count` assertions across ambiguous-tie, proven-distinct, and unique-disambiguation cases (229 passing).
+
 ## [0.6.12] - 2026-12-29
 
 ### Fixed
