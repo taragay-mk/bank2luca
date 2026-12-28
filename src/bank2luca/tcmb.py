@@ -17,6 +17,7 @@ from bank2luca import __version__
 from bank2luca.safe_xml import parse_safe_xml
 
 DEFAULT_TCMB_TIMEOUT = 5.0
+MAX_TCMB_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
 DEFAULT_MAX_REWIND_DAYS = 10
 DEFAULT_FAILURE_THRESHOLD = 2
 DEFAULT_DATE_MODE = "prev-business-day"
@@ -64,13 +65,31 @@ def parse_tcmb_xml(xml_bytes: bytes) -> dict[str, Decimal]:
     return rates
 
 
-def default_tcmb_fetch(url: str, timeout: float = DEFAULT_TCMB_TIMEOUT) -> bytes:
-    """`urllib.request` ile yalnızca `https://` üzerinden TCMB XML gövdesini indirir."""
-    if not url.startswith("https://"):
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Yalnızca `https://` yönlendirmelerine izin veren handler."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not str(newurl).lower().startswith("https://"):
+            raise ValueError(f"TCMB yönlendirmesi https:// dışında engellendi: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def default_tcmb_fetch(
+    url: str,
+    timeout: float = DEFAULT_TCMB_TIMEOUT,
+    *,
+    max_bytes: int = MAX_TCMB_RESPONSE_BYTES,
+) -> bytes:
+    """`urllib.request` ile yalnızca `https://` ve boyut sınırlı TCMB XML indirir."""
+    if not url.lower().startswith("https://"):
         raise ValueError(f"TCMB URL'si https:// ile başlamalıdır: {url!r}")
     req = urllib.request.Request(url, headers={"User-Agent": f"bank2luca/{__version__}"})
-    with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310
-        return response.read()
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    with opener.open(req, timeout=timeout) as response:
+        data = response.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"TCMB yanıtı boyut sınırını aşıyor (> {max_bytes} bayt)")
+    return data
 
 
 class TcmbRateClient:

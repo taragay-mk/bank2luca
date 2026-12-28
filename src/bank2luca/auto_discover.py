@@ -177,6 +177,20 @@ def _find_xls_files(root: Path, *, max_depth: int) -> list[Path]:
     return sorted(found)
 
 
+def _unique_archive_path(xls_path: Path) -> Path:
+    archived = xls_path.with_name(f"Converted_to_xlsx_{xls_path.name}")
+    if not archived.exists():
+        return archived
+    counter = 2
+    while True:
+        candidate = xls_path.with_name(
+            f"Converted_to_xlsx_{xls_path.stem}_{counter}{xls_path.suffix}"
+        )
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
+
 def _run_libreoffice_convert(soffice: str, xls_path: Path) -> Path | None:
     try:
         subprocess.run(
@@ -199,8 +213,7 @@ def _run_libreoffice_convert(soffice: str, xls_path: Path) -> Path | None:
     out_xlsx = xls_path.with_suffix(".xlsx")
     if not out_xlsx.is_file():
         return None
-    archived = xls_path.with_name(f"Converted_to_xlsx_{xls_path.name}")
-    xls_path.rename(archived)
+    xls_path.rename(_unique_archive_path(xls_path))
     return out_xlsx
 
 

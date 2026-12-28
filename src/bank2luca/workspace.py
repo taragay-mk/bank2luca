@@ -101,6 +101,16 @@ def load_profile(
     return profile_from_dict(data, fallback_name=name)
 
 
+def _atomic_write_text(target: Path, content: str) -> None:
+    tmp_path = target.with_suffix(f"{target.suffix}.tmp")
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        tmp_path.replace(target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def init_profile_file(
     workspace: WorkspacePaths,
     profile_name: str,
@@ -146,5 +156,5 @@ def init_profile_file(
             lines.append(f'bank_account_code = "{bank_account_code.strip()}"')
         else:
             lines.append(line)
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(target, "\n".join(lines) + "\n")
     return target

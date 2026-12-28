@@ -143,7 +143,19 @@ class MemoryStore:
 
         counts: dict[str, int] = entry.get("counts", {})
         account_code = str(entry.get("account_code", "")).strip()
-        if not account_code or (excluded_codes and account_code in excluded_codes):
+        if excluded_codes and account_code in excluded_codes:
+            account_code = next(
+                (
+                    code.strip()
+                    for code, _cnt in sorted(
+                        counts.items(),
+                        key=lambda kv: (-kv[1], kv[0]),
+                    )
+                    if code.strip() and code.strip() not in excluded_codes
+                ),
+                "",
+            )
+        if not account_code:
             return None
         total = sum(counts.values()) or 1
         top = counts.get(account_code, 1)
