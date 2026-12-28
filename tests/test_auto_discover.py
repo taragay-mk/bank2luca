@@ -112,20 +112,14 @@ def test_find_libreoffice_binary_cross_platform(
 
     # 3) macOS: /Applications/LibreOffice.app/Contents/MacOS/soffice bulunmalı
     monkeypatch.setattr(auto_discover.sys, "platform", "darwin")
+    mac_expected = Path("/Applications/LibreOffice.app/Contents/MacOS/soffice")
     real_is_file = Path.is_file
     monkeypatch.setattr(
         Path,
         "is_file",
-        lambda self: (
-            True
-            if str(self) == "/Applications/LibreOffice.app/Contents/MacOS/soffice"
-            else real_is_file(self)
-        ),
+        lambda self: True if self.as_posix() == mac_expected.as_posix() else real_is_file(self),
     )
-    assert (
-        auto_discover.find_libreoffice_binary()
-        == "/Applications/LibreOffice.app/Contents/MacOS/soffice"
-    )
+    assert auto_discover.find_libreoffice_binary() == str(mac_expected)
 
     # 4) Linux: LibreOffice yoksa None ve açıklayıcı uyarı dönmeli
     monkeypatch.setattr(auto_discover.sys, "platform", "linux")
