@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -178,6 +179,32 @@ def _build_akpos_lines(
     ]
 
 
+def _build_deterministic_voucher_no(
+    *,
+    voucher_prefix: str,
+    bank_account_code: str,
+    row: StatementRow,
+    amount: Decimal,
+    seen_counts: dict[str, int],
+) -> str:
+    norm_desc = " ".join(fold_turkish(row.sanitized_description or row.description).split())
+    payload = "|".join(
+        (
+            bank_account_code,
+            row.txn_date.isoformat(),
+            row.direction,
+            str(amount),
+            row.reference.strip(),
+            norm_desc,
+        )
+    )
+    short_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:6]
+    base = f"{voucher_prefix}-{row.txn_date.strftime('%Y%m%d')}-{short_hash}"
+    count = seen_counts.get(base, 0) + 1
+    seen_counts[base] = count
+    return base if count == 1 else f"{base}-{count}"
+
+
 def build_voucher_lines_with_stats(
     items: Sequence[tuple[StatementRow, MatchDecision]],
     bank_account_code: str,
@@ -193,6 +220,7 @@ def build_voucher_lines_with_stats(
 
     lines: list[VoucherLine] = []
     skipped_zero = 0
+    seen_vouchers: dict[str, int] = {}
     for idx, (row, decision) in enumerate(items, start=1):
         raw_amount = quantize_money(row.abs_amount)
         if raw_amount == Decimal("0.00"):
@@ -200,7 +228,13 @@ def build_voucher_lines_with_stats(
             continue
         tl_amount, fx_rate, fx_amount, is_fx_swap = _resolve_tl_and_fx_amounts(row, raw_amount)
         counter_code = decision.account_code.strip() or UNMATCHED_FALLBACK_CODE
-        voucher_no = f"{voucher_prefix}-{row.txn_date.strftime('%Y%m%d')}-{idx:04d}"
+        voucher_no = _build_deterministic_voucher_no(
+            voucher_prefix=voucher_prefix,
+            bank_account_code=clean_bank_code,
+            row=row,
+            amount=raw_amount,
+            seen_counts=seen_vouchers,
+        )
         doc_no = clean_doc_no(row.reference) or f"{idx:04d}"
         detail = format_standardized_description(
             row.description,

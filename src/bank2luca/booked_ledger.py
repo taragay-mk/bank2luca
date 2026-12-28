@@ -39,8 +39,18 @@ from bank2luca.tabular import (
     read_xlsx_all_sheets,
 )
 
-AMBIGUOUS_BOOKED_REASON = "Aynı gün/tutarlı birden fazla işlem — defter eşleştirmesi belirsiz"
+AMBIGUOUS_BOOKED_REASON = (
+    "Aynı gün/tutarlı belirsiz eşleşme — 1 kayıt atlandı, çift kayıt kontrolü gerekli"
+)
 PRIOR_OUTPUT_BOOKED_REASON = "Önceki bank2luca çıktısında mevcut"
+
+
+def _ambiguous_reason(suppressed_count: int) -> str:
+    return (
+        f"Aynı gün/tutarlı belirsiz eşleşme — "
+        f"{suppressed_count} kayıt atlandı, çift kayıt kontrolü gerekli"
+    )
+
 
 SUMMARY_ROW_MARKERS = (
     "devir",
@@ -82,20 +92,97 @@ class BookedEntry:
     evrak_no: str = ""
 
 
-def _voucher_match_keys(entry: BookedEntry) -> tuple[tuple[date, str], ...]:
-    keys: list[tuple[date, str]] = []
+def _scoped_voucher_keys(entry: BookedEntry) -> tuple[tuple[str, date, str, Decimal, str], ...]:
+    code = entry.account_code.strip()
+    amt = quantize_money(abs(entry.amount_tl))
+    keys: list[tuple[str, date, str, Decimal, str]] = []
     for raw in (entry.evrak_no, entry.entry_no):
         cleaned = raw.strip()
         if cleaned:
-            keys.append((entry.entry_date, cleaned))
+            keys.append((code, entry.entry_date, entry.direction, amt, cleaned))
     return tuple(keys)
+
+
+def _entry_tokens(entry: BookedEntry) -> set[str]:
+    entry_text = f"{entry.counter_account_name} {entry.description}".strip()
+    return extract_distinctive_tokens(entry_text)
+
+
+def _tokens_overlap(left: set[str], right: set[str]) -> bool:
+    if not left or not right:
+        return False
+    return bool(left & right) or any(tokens_match_fuzzy(lt, rt) for lt in left for rt in right)
+
+
+def _pair_by_predicate(
+    auth_entries: Sequence[BookedEntry],
+    prior_entries: Sequence[BookedEntry],
+    used_auth: set[int],
+    used_prior: set[int],
+    auth_to_prior: dict[int, int],
+    predicate: Any,
+) -> None:
+    for p_idx, prior in enumerate(prior_entries):
+        if p_idx in used_prior:
+            continue
+        for a_idx, auth in enumerate(auth_entries):
+            if a_idx in used_auth:
+                continue
+            if predicate(a_idx, auth, p_idx, prior):
+                used_auth.add(a_idx)
+                used_prior.add(p_idx)
+                auth_to_prior[a_idx] = p_idx
+                break
+
+
+def _pair_prior_with_auth(
+    auth_entries: Sequence[BookedEntry],
+    prior_entries: Sequence[BookedEntry],
+) -> tuple[dict[int, int], list[int]]:
+    """Prior kayıtları yalnızca aynı fiş no, ortak token veya çift-boş durumda eşler."""
+    if not auth_entries or not prior_entries:
+        return {}, list(range(len(prior_entries)))
+    auth_keys = [set(_scoped_voucher_keys(e)) for e in auth_entries]
+    prior_keys = [set(_scoped_voucher_keys(e)) for e in prior_entries]
+    auth_toks = [_entry_tokens(e) for e in auth_entries]
+    prior_toks = [_entry_tokens(e) for e in prior_entries]
+
+    used_auth: set[int] = set()
+    used_prior: set[int] = set()
+    auth_to_prior: dict[int, int] = {}
+
+    _pair_by_predicate(
+        auth_entries,
+        prior_entries,
+        used_auth,
+        used_prior,
+        auth_to_prior,
+        lambda a_idx, _a, p_idx, _p: bool(auth_keys[a_idx] & prior_keys[p_idx]),
+    )
+    _pair_by_predicate(
+        auth_entries,
+        prior_entries,
+        used_auth,
+        used_prior,
+        auth_to_prior,
+        lambda a_idx, _a, p_idx, _p: _tokens_overlap(auth_toks[a_idx], prior_toks[p_idx]),
+    )
+    _pair_by_predicate(
+        auth_entries,
+        prior_entries,
+        used_auth,
+        used_prior,
+        auth_to_prior,
+        lambda a_idx, _a, p_idx, _p: not auth_toks[a_idx] and not prior_toks[p_idx],
+    )
+    kept_prior = [i for i in range(len(prior_entries)) if i not in used_prior]
+    return auth_to_prior, kept_prior
 
 
 def _score_row_against_entry(row: StatementRow, entry: BookedEntry) -> int:
     row_text = f"{row.counterparty} {row.sanitized_description or row.description}".strip()
-    entry_text = f"{entry.counter_account_name} {entry.description}".strip()
     row_tokens = extract_distinctive_tokens(row_text)
-    entry_tokens = extract_distinctive_tokens(entry_text)
+    entry_tokens = _entry_tokens(entry)
     if not row_tokens or not entry_tokens:
         return 0
     score = 0
@@ -171,30 +258,29 @@ class BookedLedgerIndex:
     def __init__(self) -> None:
         self._buckets: dict[tuple[str, date, str], list[BookedEntry]] = defaultdict(list)
         self._prior_buckets: dict[tuple[str, date, str], list[BookedEntry]] = defaultdict(list)
-        self._auth_voucher_keys: set[tuple[date, str]] = set()
+        self._auth_voucher_keys: set[tuple[str, date, str, Decimal, str]] = set()
         self._counter_buckets: dict[tuple[str, date], list[BookedEntry]] = defaultdict(list)
 
-    def _is_prior_imported(self, entry: BookedEntry) -> bool:
-        return any(k in self._auth_voucher_keys for k in _voucher_match_keys(entry))
-
-    def _unimported_prior(self, key: tuple[str, date, str]) -> list[BookedEntry]:
-        raw = self._prior_buckets.get(key)
-        if not raw:
-            return []
-        return [e for e in raw if not self._is_prior_imported(e)]
+    def _effective_entries_for_key(self, key: tuple[str, date, str]) -> list[BookedEntry]:
+        auth_by_amt: dict[Decimal, list[BookedEntry]] = defaultdict(list)
+        prior_by_amt: dict[Decimal, list[BookedEntry]] = defaultdict(list)
+        for e in self._buckets.get(key, ()):
+            auth_by_amt[e.amount_tl].append(e)
+        for e in self._prior_buckets.get(key, ()):
+            prior_by_amt[e.amount_tl].append(e)
+        out: list[BookedEntry] = []
+        for amt in set(auth_by_amt) | set(prior_by_amt):
+            auth_list = auth_by_amt.get(amt, [])
+            prior_list = prior_by_amt.get(amt, [])
+            _, kept_prior = _pair_prior_with_auth(auth_list, prior_list)
+            out.extend(auth_list)
+            out.extend(prior_list[i] for i in kept_prior)
+        return out
 
     def __len__(self) -> int:
         total = 0
-        all_keys = set(self._buckets) | set(self._prior_buckets)
-        for key in all_keys:
-            auth_counts: dict[Decimal, int] = defaultdict(int)
-            prior_counts: dict[Decimal, int] = defaultdict(int)
-            for e in self._buckets.get(key, ()):
-                auth_counts[e.amount_tl] += 1
-            for e in self._unimported_prior(key):
-                prior_counts[e.amount_tl] += 1
-            for amt in set(auth_counts) | set(prior_counts):
-                total += max(auth_counts[amt], prior_counts[amt])
+        for key in set(self._buckets) | set(self._prior_buckets):
+            total += len(self._effective_entries_for_key(key))
         return total
 
     def add_entry(self, entry: BookedEntry) -> bool:
@@ -220,7 +306,7 @@ class BookedLedgerIndex:
             self._prior_buckets[key].append(normalized)
         else:
             self._buckets[key].append(normalized)
-            self._auth_voucher_keys.update(_voucher_match_keys(normalized))
+            self._auth_voucher_keys.update(_scoped_voucher_keys(normalized))
         return True
 
     def add_prior_output_entry(self, entry: BookedEntry) -> bool:
@@ -332,28 +418,27 @@ class BookedLedgerIndex:
                 )
         return added
 
-    def _pop_overlapping_prior(
+    def _matching_effective_pool(
         self,
         key: tuple[str, date, str],
         target_tl: Decimal,
         *,
         is_try: bool,
         fx_tolerance: Decimal,
-        auth_count_before: int,
-    ) -> None:
-        raw_prior = self._prior_buckets.get(key)
-        if not raw_prior:
-            return
-        unimported = [
-            i
-            for i, e in enumerate(raw_prior)
-            if not self._is_prior_imported(e)
-            and (
-                e.amount_tl == target_tl if is_try else abs(e.amount_tl - target_tl) <= fx_tolerance
-            )
-        ]
-        if len(unimported) >= auth_count_before:
-            raw_prior.pop(unimported[0])
+    ) -> tuple[list[int], list[int], dict[int, int], list[BookedEntry]]:
+        auth_bucket = self._buckets.get(key) or []
+        prior_bucket = self._prior_buckets.get(key) or []
+        auth_idxs = _matching_indices(
+            auth_bucket, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
+        )
+        prior_idxs = _matching_indices(
+            prior_bucket, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
+        )
+        auth_cands = [auth_bucket[i] for i in auth_idxs]
+        prior_cands = [prior_bucket[i] for i in prior_idxs]
+        auth_to_prior, kept_prior = _pair_prior_with_auth(auth_cands, prior_cands)
+        pool = [*auth_cands, *(prior_cands[i] for i in kept_prior)]
+        return auth_idxs, prior_idxs, auth_to_prior, pool
 
     def _pop_from_bucket(
         self,
@@ -365,46 +450,26 @@ class BookedLedgerIndex:
         chosen_entry: BookedEntry | None = None,
     ) -> BookedEntry | None:
         auth_bucket = self._buckets.get(key) or []
-        auth_idxs = _matching_indices(
-            auth_bucket, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
+        prior_bucket = self._prior_buckets.get(key) or []
+        auth_idxs, prior_idxs, auth_to_prior, pool = self._matching_effective_pool(
+            key, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
         )
-        if auth_idxs:
-            pop_idx = self._choose_entry_index(auth_bucket, auth_idxs, target_tl, chosen_entry)
-            hit = auth_bucket.pop(pop_idx)
-            self._pop_overlapping_prior(
-                key,
-                target_tl,
-                is_try=is_try,
-                fx_tolerance=fx_tolerance,
-                auth_count_before=len(auth_idxs),
-            )
-            return hit
-        raw_prior = self._prior_buckets.get(key) or []
-        prior_idxs = [
-            i
-            for i, e in enumerate(raw_prior)
-            if not self._is_prior_imported(e)
-            and (
-                e.amount_tl == target_tl if is_try else abs(e.amount_tl - target_tl) <= fx_tolerance
-            )
-        ]
-        if not prior_idxs:
+        if not pool:
             return None
-        pop_idx = self._choose_entry_index(raw_prior, prior_idxs, target_tl, chosen_entry)
-        return raw_prior.pop(pop_idx)
-
-    @staticmethod
-    def _choose_entry_index(
-        bucket: Sequence[BookedEntry],
-        cand_idxs: Sequence[int],
-        target_tl: Decimal,
-        chosen_entry: BookedEntry | None,
-    ) -> int:
-        if chosen_entry is not None:
-            for idx in cand_idxs:
-                if bucket[idx] == chosen_entry:
-                    return idx
-        return min(cand_idxs, key=lambda idx: abs(bucket[idx].amount_tl - target_tl))
+        target_entry = chosen_entry or min(pool, key=lambda e: abs(e.amount_tl - target_tl))
+        if target_entry.is_prior_output:
+            for p_idx in prior_idxs:
+                if prior_bucket[p_idx] == target_entry:
+                    return prior_bucket.pop(p_idx)
+            return None
+        for a_pos, a_idx in enumerate(auth_idxs):
+            if auth_bucket[a_idx] == target_entry:
+                hit = auth_bucket.pop(a_idx)
+                paired_p_pos = auth_to_prior.get(a_pos)
+                if paired_p_pos is not None:
+                    prior_bucket.pop(prior_idxs[paired_p_pos])
+                return hit
+        return None
 
     def consume(
         self,
@@ -424,6 +489,28 @@ class BookedLedgerIndex:
             return None
         return self._pop_from_bucket(key, tl_val, is_try=False, fx_tolerance=fx_tolerance)
 
+    def _consume_remaining_tied(
+        self,
+        key: tuple[str, date, str],
+        remaining: list[int],
+        slots_left: int,
+        target_tl: Decimal,
+        *,
+        is_try: bool,
+        fx_tolerance: Decimal,
+        matched: dict[int, BookedEntry],
+        ambiguous: dict[int, str],
+    ) -> None:
+        suppressed = 0
+        for r_idx in remaining[:slots_left]:
+            hit = self._pop_from_bucket(key, target_tl, is_try=is_try, fx_tolerance=fx_tolerance)
+            if hit is not None:
+                matched[r_idx] = hit
+                suppressed += 1
+        note = _ambiguous_reason(max(1, suppressed))
+        for r_idx in remaining:
+            ambiguous[r_idx] = note
+
     def _resolve_competing_group(
         self,
         key: tuple[str, date, str],
@@ -436,21 +523,10 @@ class BookedLedgerIndex:
         matched: dict[int, BookedEntry],
         ambiguous: dict[int, str],
     ) -> None:
-        auth_bucket = self._buckets.get(key) or []
-        auth_cands = [
-            auth_bucket[i]
-            for i in _matching_indices(
-                auth_bucket, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
-            )
-        ]
-        prior_cands = [
-            e
-            for e in self._unimported_prior(key)
-            if (
-                e.amount_tl == target_tl if is_try else abs(e.amount_tl - target_tl) <= fx_tolerance
-            )
-        ]
-        slots = max(len(auth_cands), len(prior_cands))
+        _, _, _, pool = self._matching_effective_pool(
+            key, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
+        )
+        slots = len(pool)
         if slots == 0:
             return
 
@@ -464,37 +540,35 @@ class BookedLedgerIndex:
                     matched[r_idx] = hit
             return
 
-        pool = list(auth_cands) if auth_cands else list(prior_cands)
         used_slots = 0
         while used_slots < slots and remaining:
-            active_pool = pool or [
-                e
-                for e in self._unimported_prior(key)
-                if (
-                    e.amount_tl == target_tl
-                    if is_try
-                    else abs(e.amount_tl - target_tl) <= fx_tolerance
-                )
-            ]
+            _, _, _, active_pool = self._matching_effective_pool(
+                key, target_tl, is_try=is_try, fx_tolerance=fx_tolerance
+            )
             picked = _pick_unique_pair(remaining, rows, active_pool)
             if picked is None:
-                for r_idx in remaining:
-                    ambiguous[r_idx] = AMBIGUOUS_BOOKED_REASON
+                self._consume_remaining_tied(
+                    key,
+                    remaining,
+                    slots - used_slots,
+                    target_tl,
+                    is_try=is_try,
+                    fx_tolerance=fx_tolerance,
+                    matched=matched,
+                    ambiguous=ambiguous,
+                )
                 return
             r_idx, e_pos = picked
-            chosen = active_pool[e_pos]
             hit = self._pop_from_bucket(
                 key,
                 target_tl,
                 is_try=is_try,
                 fx_tolerance=fx_tolerance,
-                chosen_entry=chosen,
+                chosen_entry=active_pool[e_pos],
             )
             if hit is not None:
                 matched[r_idx] = hit
             remaining.remove(r_idx)
-            if active_pool is pool:
-                pool.pop(e_pos)
             used_slots += 1
 
     def resolve_booked_matches(
@@ -531,12 +605,10 @@ class BookedLedgerIndex:
         return matched, ambiguous
 
     def iter_entries(self) -> list[BookedEntry]:
-        """İndeksteki yetkili ve henüz aktarılmamış önceki çıktı `102.*` kayıtlarını döndürür."""
+        """İndeksteki yetkili ve tekilleştirilmiş önceki çıktı `102.*` kayıtlarını döndürür."""
         out: list[BookedEntry] = []
-        for entries in self._buckets.values():
-            out.extend(entries)
-        for key in self._prior_buckets:
-            out.extend(self._unimported_prior(key))
+        for key in set(self._buckets) | set(self._prior_buckets):
+            out.extend(self._effective_entries_for_key(key))
         return out
 
     def find_opposite_102_account(
