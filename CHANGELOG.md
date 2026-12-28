@@ -2,6 +2,19 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.1] - 2026-12-28
+
+### Fixed & Improved
+- Keep `booked_ledger` enabled when `--include-booked` is passed so cross-statement `102.*` virman and FAST group-sum matching still work; `--include-booked` now disables only `_partition_booked_rows()` (#23).
+- Require the first distinctive account token (exact or >=4-char prefix) in counterpart matching to block trailing sector-word collisions; add `fat tahs` and `fat odeme` to `is_bill_payment` (#23).
+- Add shared single-char typo tolerance (`tokens_match_fuzzy`, `fuzzy_token_overlap`: `SequenceMatcher >= 0.80` plus 1-char diff on 4-char tokens) in `sanitizer.is_same_core_entity()` and `llm_guards.violates_cari_name_match()` (#23).
+- Never classify `icra dairesi` / `icra mudurlugu` rows as `102` virman; route both `out` and `in` (including `para isteme` / `para aktarimi`) to open `369.*` icra accounts (#23).
+- Fallback FX deals on foreign-currency `102.*` accounts to the unique same-bank non-`vadeli` TRY `102.*` account with `review_required=True` (#23).
+- Reject `679.*` / `tazminat` / `hasar` LLM suggestions for insurance cancellation refunds lacking `hasar`/`tazminat` and document rule 9 in `DEFAULT_SYSTEM_PROMPT` (#23).
+- Prefer open `780.*` before `770.*` for `mektubu` / `mektupid` / `teminat mektubu` / `gayrinakdi` rows, including `in` direction with `review_required=True` (#23).
+- Make `pick_pos_108_from_chart()` bank-scoped, match `pos` + `batch`/`satis` inflows to the bank's `108.*`, and route `pos yazilim`/`donanim bakim`/`pos bakim ucret`/`okc hizmet` outflows to open `780.*`/`770.*` ÖKC/POS maintenance accounts (#23).
+- Support optional `[virman].tags` whole-word triggers in `rules/local_rules.toml` (public `default_rules.toml` unchanged) (#23).
+
 ## [0.6.0] - 2026-12-28
 
 ### Added
