@@ -2,6 +2,21 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.3] - 2026-12-28
+
+### Fixed & Hardened
+- Lock `[tool.ruff.lint.mccabe] max-complexity = 10` in `pyproject.toml` (#29).
+- Add `_reject_self_account()` in `pipeline.py` so no generic rule, TOML rule (regardless of `rule_id`), chart match, or memory entry can return `bank_account_code` as its own counterpart (#29).
+- Apply `exclude_substrings` before the singleton check in `bank_account_selectors._pick_bank_scoped_leaf()` and document/test the fallback when all leaves are excluded (#29).
+- Align `llm_client.OllamaClient.suggest_account()` so `allowed_codes` and `cache_key` match the same `visible_candidates = leaf_candidates[:15]` slice passed to `_build_suggestion_prompt()`, and add lifecycle tests for `__enter__`/`__exit__`/`close()` (#29).
+- Replace all 4 production `assert` statements in `luca_writer.py` with explicit `ValueError` checks (#29).
+- Include currency code in `virman_index.resolve_group_sum_matches()` reason notes (e.g., `2.000,00 USD`, `350.000,00 TRY`) (#29).
+- Read `rules/local_rules.toml` once via `load_effective_rules_and_virman_tags()` with contextual `ValueError` messages on read/parse errors, and cache compiled rule regexes with `@lru_cache(maxsize=128)` (#29).
+- Index `booked_ledger._counter_buckets` by `(direction, entry_date)` and restrict `_iter_group_candidates()` to the `±day_tolerance` window (#29).
+
+### Tests
+- Add `tests/test_v063_audit_hardening.py` raising coverage to 90% overall (177 tests passing), notably improving `company_identity.py` (73% → 84%), `booked_ledger.py` (76% → 84%), and `bank_account_selectors.py` (77% → 81%) (#29).
+
 ## [0.6.2] - 2026-12-28
 
 ### Fixed
