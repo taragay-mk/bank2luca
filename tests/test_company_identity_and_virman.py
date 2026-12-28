@@ -22,6 +22,12 @@ from bank2luca.memory import MemoryStore
 from bank2luca.models import AccountInfo, MatchDecision, StatementRow
 from bank2luca.pipeline import _validate_post_llm_decision
 from bank2luca.rules_engine import match_self_company_virman
+from bank2luca.sanitizer import (
+    extract_sender_and_receiver,
+    format_standardized_description,
+    is_same_company_sender_and_receiver,
+    is_self_transfer_description,
+)
 from bank2luca.workspace import WorkspacePaths
 
 
@@ -292,4 +298,132 @@ def test_post_llm_guard_rejects_cari_on_self_company_virman() -> None:
             own_company_name=own_company,
         )
         is None
+    )
+
+
+def test_same_company_sender_and_receiver_ignores_description_and_virman_keyword() -> None:
+    """(f) Alıcı ve gönderici aktif şirketse açıklama/virman kelimesi önemsizdir."""
+    own = "ORNEK METALURJI LOJISTIK A.S."
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="102.01.001", name="Isbank TRY", currency="TRY"),
+            AccountInfo(code="102.02.001", name="Vakifbank TRY", currency="TRY"),
+        ]
+    )
+
+    # 1) "virman" kelimesi yok, "maaş / vergi" geçiyor ama alıcı == gönderici == şirketimiz
+    desc_hesabindan = (
+        "12.08.2026 tarihli 12345 sorgu numaralı ORNEK METALURJI LOJISTIK ANONIM SIRKETI "
+        "hesabından ORNEK METALURJI LOJISTIK A.Ş. hesabına vergi ve maaş aktarımı "
+        "Gönd. Bank. Kodu= 15"
+    )
+    assert is_same_company_sender_and_receiver(desc_hesabindan, own) is True
+    assert is_self_transfer_description(desc_hesabindan, own) is True
+    assert format_standardized_description(desc_hesabindan, own_company_name=own) == "Virman"
+    row_self = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 8, 12),
+        description=desc_hesabindan,
+        amount=Decimal("15000.00"),
+        direction="in",
+        currency="TRY",
+        counterparty="GURULTULU ALAN",
+    )
+    dec = match_self_company_virman(
+        row_self,
+        chart,
+        own_company_name=own,
+        bank_account_code="102.01.001",
+    )
+    assert dec is not None
+    assert dec.account_code == "102.02.001"
+
+    # 2) Mizan 102 adında IBAN olmasa bile alıcı == gönderici == şirketimiz ise bloklanmaz
+    desc_iban_self = (
+        "TR00 0015 0000 0000 0000 1111 22 no'lu ORNEK METALURJI LOJISTIK A.S. hesabından "
+        "TR00 0064 0000 0000 0000 3333 44 no'lu ORNEK METALURJI LOJISTIK ANONIM SIRKETI "
+        "hesabına kira karşılığı"
+    )
+    assert is_same_company_sender_and_receiver(desc_iban_self, own) is True
+    assert format_standardized_description(desc_iban_self, own_company_name=own) == "Virman"
+    row_iban_self = StatementRow(
+        row_index=2,
+        txn_date=date(2026, 8, 12),
+        description=desc_iban_self,
+        amount=Decimal("20000.00"),
+        direction="in",
+        currency="TRY",
+    )
+    dec_iban = match_self_company_virman(
+        row_iban_self,
+        chart,
+        own_company_name=own,
+        bank_account_code="102.01.001",
+        opposite_102_code="102.02.001",
+    )
+    assert dec_iban is not None
+    assert dec_iban.account_code == "102.02.001"
+
+    # 3) Katılım bankası Amr/Lhd, tarafindan ve büyük Türkçe İ/I desteği
+    desc_part = "Amr: ORNEK METALURJI LOJISTIK A.S. Lhd: ORNEK METALURJI LOJISTIK A.S. fatura"
+    assert is_same_company_sender_and_receiver(desc_part, own) is True
+    assert format_standardized_description(desc_part, own_company_name=own) == "Virman"
+
+    desc_tr_upper = (
+        "ORNEK METALURJI LOJISTIK A.S. HESABİNDAN ORNEK METALURJI LOJISTIK A.S. HESABINA"
+    )
+    assert is_same_company_sender_and_receiver(desc_tr_upper, own) is True
+
+    # 4) Açıklamada "virman" yazsa bile alıcı != gönderici ise "Virman" etiketi verilmez
+    desc_other_party = (
+        "ORNEK METALURJI LOJISTIK A.S. hesabından DELTA LOJISTIK LTD. STI. hesabına virman"
+    )
+    sender, receiver = extract_sender_and_receiver(desc_other_party)
+    assert "ORNEK" in sender and "DELTA" in receiver
+    assert is_same_company_sender_and_receiver(desc_other_party, own) is False
+    assert format_standardized_description(desc_other_party, own_company_name=own) != "Virman"
+
+    # 5) Kısmi sektör örtüşmesi (BASKA vs ORNEK) kendi şirketimiz sayılmaz
+    desc_similar = (
+        "ORNEK METALURJI LOJISTIK A.S. hesabından BASKA METALURJI LOJISTIK A.S. hesabına transfer"
+    )
+    assert is_same_company_sender_and_receiver(desc_similar, own) is False
+
+    # 6) Post-LLM guard: "virman" yazıp karşı taraf yabancıysa 102.* reddedilir;
+    #    alıcı == gönderici == şirketimizse 102.* kabul edilir.
+    foreign_virman_row = StatementRow(
+        row_index=3,
+        txn_date=date(2026, 8, 12),
+        description=desc_other_party,
+        amount=Decimal("-5000.00"),
+        direction="out",
+        currency="TRY",
+        counterparty="DELTA LOJISTIK LTD. STI.",
+    )
+    cand_102 = MatchDecision(
+        account_code="102.02.001",
+        account_name="Vakifbank TRY",
+        source="llm",
+        confidence=0.80,
+        reason="virman kelimesi var",
+    )
+    assert (
+        _validate_post_llm_decision(
+            foreign_virman_row,
+            cand_102,
+            chart,
+            own_company_name=own,
+            bank_account_code="102.01.001",
+        )
+        is None
+    )
+    assert (
+        _validate_post_llm_decision(
+            row_self,
+            cand_102,
+            chart,
+            own_company_name=own,
+            bank_account_code="102.01.001",
+        )
+        is not None
     )

@@ -11,6 +11,7 @@ from bank2luca.bank_registry import strip_intermediary_bank_names
 from bank2luca.models import BANK_FEE_RULE_IDS, VIRMAN_RULE_IDS
 from bank2luca.normalization import (
     TOXIC_PHRASES_RE,
+    extract_core_company_tokens,
     extract_ibans,
     strip_counterpart_noise,
 )
@@ -25,13 +26,15 @@ from bank2luca.text_safety import (
 )
 
 MULTI_SPACE_RE = re.compile(r"\s+")
+_NON_ALNUM_SPACE_RE = re.compile(r"[^a-z0-9 ]+")
 FX_RATE_RE = FX_RATE_CLAUSE_RE
 RATE_NUMBER_RE = re.compile(r"\d+(?:[.,]\d{1,8})?")
 
 # Transfer ve iade kalıpları
 VAKIF_TRANSFER_RE = re.compile(
-    r"(?:tarihli\s+)?(?:sorgu\s+no['’]?lu\s+)?(.+?)\s+hesab[ıi]ndan\s+(.+?)\s+hesab[ıi]na\s+"
-    r"(giden|gelen)?\s*(FAST|EFT|HAVALE)?",
+    r"(?:tarihli\s+)?(?:sorgu\s+(?:no['’]?lu|nolu|numaral[ıiİI])\s+)?(.+?)\s+"
+    r"hesab[ıiİI]ndan\s+(.+?)\s+hesab[ıiİI]na"
+    r"(?:\s+(giden|gelen))?(?:\s+(FAST|EFT|HAVALE))?",
     re.IGNORECASE,
 )
 TARAFINDAN_TRANSFER_RE = re.compile(
@@ -74,7 +77,6 @@ _PERIOD_RE = re.compile(
 _SALARY_KEYWORDS = ("maas", "ucret odemesi", "personel odemesi")
 _REFUND_ESCROW_KEYWORDS = ("iade almak uzere", "emanet olarak gonderilen")
 _SWIFT_KEYWORDS = ("swift", "ihracat bedeli", "ihracat bedel")
-_VIRMAN_KEYWORDS = ("para isteme virman", "virman")
 _CONCISE_BANK_FEE_KEYWORDS = ("bsmv", "ucret", "komisyon", "masraf", "kkdf")
 _TAX_CONTEXT_KEYWORDS = (
     "haciz",
@@ -182,15 +184,29 @@ def _same_entity(candidate: str, own_company: str) -> bool:
     if not candidate or not own_company:
         return False
     c_tokens = {
-        t for t in re.sub(r"[^a-z0-9 ]+", " ", fold_turkish(candidate)).split() if len(t) > 2
+        t for t in _NON_ALNUM_SPACE_RE.sub(" ", fold_turkish(candidate)).split() if len(t) > 2
     }
     o_tokens = {
-        t for t in re.sub(r"[^a-z0-9 ]+", " ", fold_turkish(own_company)).split() if len(t) > 2
+        t for t in _NON_ALNUM_SPACE_RE.sub(" ", fold_turkish(own_company)).split() if len(t) > 2
     }
     if not c_tokens or not o_tokens:
         return False
     overlap = len(c_tokens & o_tokens)
     return overlap >= 2 or (overlap / min(len(c_tokens), len(o_tokens))) >= 0.75
+
+
+def is_same_core_entity(candidate: str, own_company: str) -> bool:
+    """Çekirdek unvan token'larına göre adayın aktif şirketle aynı olup olmadığını döndürür."""
+    if not candidate or not own_company:
+        return False
+    c_tokens = extract_core_company_tokens(candidate)
+    o_tokens = extract_core_company_tokens(own_company)
+    if not c_tokens or not o_tokens:
+        return False
+    overlap = len(c_tokens & o_tokens)
+    if c_tokens <= o_tokens and overlap >= min(2, len(o_tokens)):
+        return True
+    return (overlap / max(len(c_tokens), len(o_tokens))) >= 0.75
 
 
 def _clean_party_name(raw: str) -> str:
@@ -200,22 +216,64 @@ def _clean_party_name(raw: str) -> str:
     return strip_edge_punct(sanitize_text(cleaned))
 
 
+def _is_both_own_company(sender: str, receiver: str, own_company: str) -> bool:
+    return bool(
+        sender
+        and receiver
+        and own_company
+        and is_same_core_entity(sender, own_company)
+        and is_same_core_entity(receiver, own_company)
+    )
+
+
+def extract_sender_and_receiver(text: str) -> tuple[str, str]:
+    """Transfer açıklamasından `(gönderen, alıcı)` çiftini temizlenmiş olarak çıkarır."""
+    if not text:
+        return "", ""
+    # Hızlı ön-eleme: transfer işaretçisi yoksa 4 karmaşık regex'i ve backtracking'i atla.
+    folded = fold_turkish(text)
+    has_amir_lhd = ("amir" in folded or "amr" in folded) and ("lehdar" in folded or "lhd" in folded)
+    has_hesab = "hesabindan" in folded and "hesabina" in folded
+    has_taraf = "tarafindan" in folded and "tarafina" in folded
+    if not (has_amir_lhd or has_hesab or has_taraf):
+        return "", ""
+
+    compact = MULTI_SPACE_RE.sub(" ", text.replace("\xa0", " ")).strip()
+    if has_amir_lhd:
+        amir_m = PARTICIPATION_AMIR_RE.search(compact)
+        lehdar_m = PARTICIPATION_LEHDAR_RE.search(compact)
+        if amir_m and lehdar_m:
+            return _clean_party_name(amir_m.group(1)), _clean_party_name(lehdar_m.group(1))
+
+    patterns: list[re.Pattern[str]] = []
+    if has_hesab:
+        patterns.extend((IBAN_TRANSFER_RE, VAKIF_TRANSFER_RE))
+    if has_taraf:
+        patterns.append(TARAFINDAN_TRANSFER_RE)
+    for pattern in patterns:
+        match = pattern.search(compact)
+        if match:
+            return _clean_party_name(match.group(1)), _clean_party_name(match.group(2))
+
+    return "", ""
+
+
+def is_same_company_sender_and_receiver(text: str, own_company: str) -> bool:
+    """Açıklamadaki gönderen ve alıcı ikisi de işlenen şirketle eşleşiyorsa True döndürür."""
+    if not text or not own_company:
+        return False
+    sender, receiver = extract_sender_and_receiver(text)
+    return _is_both_own_company(sender, receiver, own_company)
+
+
 def is_self_transfer_description(text: str, own_company: str = "") -> bool:
-    """Gönderen ve alıcının ikisinin de kendi şirketi olduğu virman sinyalini tespit eder."""
+    """Gönderen ve alıcının ikisinin de kendi şirketi olduğu transferi tespit eder."""
     if not text:
         return False
-    folded = fold_turkish(text)
-    if "sirket hesabina" in folded:
-        return True
-    if not own_company:
-        return False
-    amir_m = PARTICIPATION_AMIR_RE.search(text)
-    lehdar_m = PARTICIPATION_LEHDAR_RE.search(text)
-    if amir_m and lehdar_m:
-        return _same_entity(_clean_party_name(amir_m.group(1)), own_company) and _same_entity(
-            _clean_party_name(lehdar_m.group(1)), own_company
-        )
-    return False
+    sender, receiver = extract_sender_and_receiver(text)
+    if sender and receiver:
+        return _is_both_own_company(sender, receiver, own_company)
+    return "sirket hesabina" in fold_turkish(text)
 
 
 def _pick_counterparty(sender: str, receiver: str, own_company: str, direction: str) -> str:
@@ -244,6 +302,8 @@ def _extract_directional_match(
     receiver = _clean_party_name(match.group(2))
     verb = (match.group(3) or "").lower()
     kind = (match.group(4) or "transfer").upper()
+    if _is_both_own_company(sender, receiver, own_company):
+        return sender, "Şirket içi virman"
     eff_dir = "in" if verb == "gelen" else ("out" if verb == "giden" else direction)
     party = _pick_counterparty(sender, receiver, own_company, eff_dir)
     action = f"Gelen {kind}" if eff_dir == "in" else f"Giden {kind}"
@@ -262,7 +322,7 @@ def _extract_participation_parties(
     sender = _clean_party_name(amir_m.group(1)) if amir_m else ""
     receiver = _clean_party_name(lehdar_m.group(1)) if lehdar_m else ""
     if sender and receiver and own_company:
-        if _same_entity(sender, own_company) and _same_entity(receiver, own_company):
+        if _is_both_own_company(sender, receiver, own_company):
             return sender, "Şirket içi virman"
         party = _pick_counterparty(sender, receiver, own_company, direction)
         return party, "Gelen transfer" if direction == "in" else "Giden transfer"
@@ -303,6 +363,8 @@ def extract_transfer_parties(
     if match:
         sender = _clean_party_name(match.group(1))
         receiver = _clean_party_name(match.group(2))
+        if _is_both_own_company(sender, receiver, own_company):
+            return sender, "Şirket içi virman"
         party = _pick_counterparty(sender, receiver, own_company, direction)
         action = "Gelen havale" if direction == "in" else "Giden havale"
         return party, action
@@ -389,13 +451,16 @@ def _select_standardized_body(
     *,
     party: str,
     rule_id: str,
+    own_company_name: str = "",
 ) -> str:
+    if rule_id in VIRMAN_RULE_IDS or (
+        own_company_name and is_same_company_sender_and_receiver(raw_text, own_company_name)
+    ):
+        return "Virman"
     without_fx, _ = extract_fx_rate_clause(raw_text)
     folded = fold_turkish(without_fx)
     if any(kw in folded for kw in _POS_KEYWORDS):
         return sanitize_description(without_fx, max_len=240, strip_iban=False)
-    if rule_id in VIRMAN_RULE_IDS or any(kw in folded for kw in _VIRMAN_KEYWORDS):
-        return "Virman"
     if rule_id in BANK_FEE_RULE_IDS:
         clean_folded = fold_turkish(fallback_clean)
         if (
@@ -425,6 +490,7 @@ def format_standardized_description(
     counterparty: str = "",
     direction: str = "out",
     rule_id: str = "",
+    own_company_name: str = "",
     suffix: str = "",
     max_len: int = MAX_DESCRIPTION_LENGTH,
 ) -> str:
@@ -445,6 +511,7 @@ def format_standardized_description(
         base_clean,
         party=party,
         rule_id=rule_id,
+        own_company_name=own_company_name,
     )
     return truncate_with_fx(body, max_len=max_len, fx_rate=fx_rate, suffix=suffix)
 
@@ -470,6 +537,6 @@ def normalize_matching_key(text: str, *, own_company_name: str = "") -> str:
     cleaned = strip_intermediary_bank_names(without_rate)
     cleaned = strip_counterpart_noise(cleaned, own_company_name=own_company_name)
     folded = fold_turkish(cleaned)
-    folded = re.sub(r"[^a-z0-9 ]+", " ", folded)
+    folded = _NON_ALNUM_SPACE_RE.sub(" ", folded)
     tokens = [tok for tok in folded.split() if len(tok) > 1]
     return " ".join(tokens[:8])

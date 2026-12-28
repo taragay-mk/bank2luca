@@ -911,7 +911,11 @@ def run_statement_pipeline(
     fallback_rate = (fallback_count / active_count) if active_count else 0.0
     quality_alarm = fallback_count >= QUALITY_ALARM_MIN_COUNT and fallback_rate > QUALITY_ALARM_RATE
 
-    voucher_lines = build_voucher_lines(voucher_items, bank_account_code=clean_bank_code)
+    voucher_lines = build_voucher_lines(
+        voucher_items,
+        bank_account_code=clean_bank_code,
+        own_company_name=own_company_name,
+    )
     voucher_balance_ok = _check_balance_ok(voucher_lines)
     total_in_tl = sum(
         (line.debit for line in voucher_lines if line.account_code == clean_bank_code),
