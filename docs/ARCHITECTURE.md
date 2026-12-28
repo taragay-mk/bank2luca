@@ -9,9 +9,9 @@
 | Dimension | Fact / Metric |
 | --- | --- |
 | **Runtime dependencies** | 4 only: `openpyxl>=3.1`, `httpx>=0.27`, `rich>=13.7`, `pdfplumber>=0.11` (**zero `pandas`**) |
-| **Production code** | **32 `.py` modules** · **13,976 raw lines** (**12,433 SLOC**) in [`src/bank2luca/`](../src/bank2luca/) |
+| **Production code** | **32 `.py` modules** · **13,971 raw lines** (**12,428 SLOC**) in [`src/bank2luca/`](../src/bank2luca/) |
 | **Embedded assets** | **11 TOML files** · **720 lines** (9 bank profiles, `default_rules.toml`, 70-bank TCMB 2026 registry) |
-| **Test suite** | **34 `.py` files** · **10,490 lines** + **5 golden JSON snapshots** (478 lines) · **229 tests / 91% line coverage** |
+| **Test suite** | **34 `.py` files** · **10,554 lines** + **5 golden JSON snapshots** (478 lines) · **230 tests / 91% line coverage** |
 | **Docs & config** | ~1,864 lines (`docs/index.html`: 1,233; `CHANGELOG.md`: 195; `README.md`: 165; `PORTABILITY.md`: 119; config/CI: 152) |
 | **Dependency graph** | Strict DAG (**0 circular imports**); McCabe complexity hard-locked at **`C901 <= 10`** in [`pyproject.toml`](../pyproject.toml) |
 | **Arithmetic model** | Exact `Decimal` (`TWO_DP = 0.01`, `ROUND_HALF_UP`); zero floating-point money calculations |
@@ -79,7 +79,7 @@ flowchart TD
 | [`chart.py`](../src/bank2luca/chart.py) | 863 | 772 | 1 / 22 | 9 | Luca Mizan loader, closed-account filtering, leaf-account enforcement, currency compatibility, precomputed leaf index, `102.*` and counterpart (`120/320/131/331/431/159/...`) matching with lead-token verification. |
 | [`memory.py`](../src/bank2luca/memory.py) | 366 | 337 | 1 / 1 | 6 | `MemoryStore`: JSON counterparty memory, `_token_cache` (`frozenset[str]`) for fuzzy lookup, non-destructive `bank_map` merging on `import`, SHA-256 `ingested_files`, secondary-candidate fallback on excluded accounts, KVKK/GDPR `forget()`. |
 | [`journal_learner.py`](../src/bank2luca/journal_learner.py) | 457 | 407 | 0 / 17 | 4 | In-memory GİB e-Defter XML/ZIP parsing (UTF-16 BOM / NUL handling, size-capped standalone XML) and multi-sheet Luca Yevmiye XLSX parsing grouped by `(entry_date, entry_no)`; drops `date.today()` fallbacks. |
-| [`booked_ledger.py`](../src/bank2luca/booked_ledger.py) | 1,072 | 983 | 2 / 21 | 3 | Multi-sheet `BookedLedgerIndex` prioritizing `e-Defter > Yevmiye XLSX > 102 Muavin` plus token-aware deduplicated prior Luca outputs (scoped voucher keys `(account, date, direction, amount, no)`, shared distinctive tokens, or both-empty fallback). Flags uncertain unpaired auth/prior overlap and same-amount ties (`review_required=True`). |
+| [`booked_ledger.py`](../src/bank2luca/booked_ledger.py) | 1,067 | 978 | 2 / 21 | 3 | Multi-sheet `BookedLedgerIndex` prioritizing `e-Defter > Yevmiye XLSX > 102 Muavin` plus token-aware deduplicated prior Luca outputs (scoped voucher keys `(account, date, direction, amount, no)`, shared distinctive tokens, or both-empty fallback). Flags any unpaired auth/prior overlap and same-amount ties (`review_required=True`). |
 
 ### Layer 3 — Accounting Intelligence, Virman Matching & Rules
 
@@ -110,7 +110,7 @@ flowchart TD
 | [`cli_render.py`](../src/bank2luca/cli_render.py) | 253 | 223 | 0 / 11 | 1 | `rich` tables, discovery summary, layer distribution, clamped `Det.%`, quality alarms, and interactive `102.*` account binding prompts. |
 | [`cli.py`](../src/bank2luca/cli.py) | 1,014 | 931 | 0 / 28 | 0 | Argument parser and dispatcher for parameterless PWD auto-mode plus 7 subcommands (`run`, `learn`, `profile-init`, `export`, `import`, `forget`, `verify`). |
 
-> **Total `src/bank2luca/*.py`**: **32 files · 13,976 raw lines · 12,433 SLOC**
+> **Total `src/bank2luca/*.py`**: **32 files · 13,971 raw lines · 12,428 SLOC**
 
 ### Assets & Test Suite Breakdown
 
@@ -118,7 +118,7 @@ flowchart TD
   - `tcmb_banks.toml` — 422 lines (70 banks)
   - `rules/default_rules.toml` — 112 lines (role-based portable defaults, zero hardcoded client sub-accounts)
   - 9 bank profiles — 186 lines combined (`standard`, `signed_amount`, `pdf_digital`, `akbank_csv`, `akpos_csv`, `garanti_xlsx`, `isbank_xlsx`, `qnb_xlsx`, `vakifbank_xlsx`)
-- **Tests (`tests/`, 10,490 `.py` lines + 478 JSON lines)**:
+- **Tests (`tests/`, 10,554 `.py` lines + 478 JSON lines)**:
   - 28 unit/integration/regression test modules (largest: `test_virman_and_cross_index.py` at 707 lines, `test_llm_guards_and_counterpart.py` at 506 lines, `test_pdf_reader.py` at 493 lines)
   - Pure-Python golden E2E suite ([`tests/golden/builders.py`](../tests/golden/builders.py), 244 lines + [`tests/test_golden_e2e.py`](../tests/test_golden_e2e.py), 171 lines + 5 JSON snapshots, 478 lines) — **zero binary fixtures** — covering `TRY XLSX`, `EUR XLSX` (seeded TCMB cache), `CP1254` multiline `CRLF CSV`, multi-page `PDF`, and `420`-row multi-sheet `AKPOS`.
 
@@ -155,5 +155,5 @@ Every transaction traverses a strict **deterministic-first** cascade (LLM is str
 
 ### Trade-Offs / Watch Areas
 
-- **Hotspot module size**: `booked_ledger.py` (1,072 lines), `pipeline.py` (1,062 lines), `cli.py` (1,014 lines), `accounting_rules.py` (881 lines), and `chart.py` (863 lines) stay readable under `C901 <= 10`, though `pipeline.py` (15 internal deps) and `cli.py` (17 internal deps) naturally concentrate orchestration coupling.
+- **Hotspot module size**: `booked_ledger.py` (1,067 lines), `pipeline.py` (1,062 lines), `cli.py` (1,014 lines), `accounting_rules.py` (881 lines), and `chart.py` (863 lines) stay readable under `C901 <= 10`, though `pipeline.py` (15 internal deps) and `cli.py` (17 internal deps) naturally concentrate orchestration coupling.
 - **No external DB / single-user concurrency**: JSON files (`memory.json`, `accounts_cache.json`) are atomic per write and ideal for local `1 folder = 1 company` SMMM workflows, but are not designed for concurrent multi-writer server execution.

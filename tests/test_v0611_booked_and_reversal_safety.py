@@ -426,7 +426,12 @@ def test_unrelated_equal_payments_not_deduplicated_and_post_import_alfa(tmp_path
     assert res.skipped_booked_count == 2
     assert res.voucher_line_count == 0
     assert res.total_out_tl == Decimal("0.00")
-    assert res.review_count == 0
+    assert res.review_count == 2
+    mehmet_alfa_review = _read_review_rows(res.review_report_path)
+    assert len(mehmet_alfa_review) == 2
+    for row in mehmet_alfa_review:
+        assert row["İnceleme Gerekli"] == "EVET"
+        assert UNCERTAIN_PRIOR_OVERLAP_REASON in str(row["Gerekçe"])
 
     # Post-import ALFA + ALFA (reassigned voucher no) + genuine second ALFA in statement
     idx_alfa = BookedLedgerIndex()
@@ -505,6 +510,65 @@ def test_uncertain_blank_or_generic_edited_import_flags_review(tmp_path: Path) -
                 direction="out",
                 amount_tl=Decimal("400.00"),
                 entry_no="00999",
+                evrak_no="",
+                source_file="edefter.xml",
+                description=edited_desc,
+            )
+        )
+
+        stmt2 = run_dir / "ekstre_v2.csv"
+        _write_csv(
+            stmt2,
+            [
+                ("10.09.2026", "ALFA LTD ODEME", "", "400,00", "A-1"),
+                ("10.09.2026", "MEHMET KAYA ODEME", "", "400,00", "M-1"),
+            ],
+        )
+        res = run_statement_pipeline(
+            statement_path=stmt2,
+            profile=profile,
+            workspace=ws,
+            bank_account_code=BANK_CODE,
+            booked_ledger=booked,
+        )
+        assert res.review_count == 2
+        review_rows = _read_review_rows(res.review_report_path)
+        assert len(review_rows) == 2
+        for row in review_rows:
+            assert row["İnceleme Gerekli"] == "EVET"
+            assert UNCERTAIN_PRIOR_OVERLAP_REASON in str(row["Gerekçe"])
+
+
+def test_reworded_imported_description_flags_review(tmp_path: Path) -> None:
+    d = date(2026, 9, 10)
+    profile = load_profile("standard")
+    for label, edited_desc in (
+        ("reworded_rent", "OFIS KIRA ODEMESI"),
+        ("other_company", "GAMMA LOJISTIK LTD"),
+    ):
+        run_dir = tmp_path / label
+        ws = WorkspacePaths.from_root(run_dir)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        stmt1 = run_dir / "ekstre_v1.csv"
+        _write_csv(
+            stmt1,
+            [("10.09.2026", "ALFA LTD ODEME", "", "400,00", "A-1")],
+        )
+        run_statement_pipeline(
+            statement_path=stmt1,
+            profile=profile,
+            workspace=ws,
+            bank_account_code=BANK_CODE,
+        )
+
+        booked = BookedLedgerIndex.from_files(prior_output_dir=ws.output_dir)
+        booked.add_entry(
+            BookedEntry(
+                account_code=BANK_CODE,
+                entry_date=d,
+                direction="out",
+                amount_tl=Decimal("400.00"),
+                entry_no="00998",
                 evrak_no="",
                 source_file="edefter.xml",
                 description=edited_desc,
