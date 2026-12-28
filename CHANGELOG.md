@@ -2,6 +2,20 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.0] - 2026-12-28
+
+### Added
+- Add bank-independent same-day split-transfer (FAST limit) group-sum matching across `booked_ledger.py` (`_counter_entries`, `add_counter_entry`, `find_group_total_counter_account`), `virman_index.py` (`find_group_counter_leg`, `resolve_group_sum_matches`), and 3-pass `pipeline.py` (0 LLM before fallback) (#19).
+- Add `pytest-cov>=5.0` to dev dependencies and enable `--cov=bank2luca --cov-report=term-missing` in `CI/lint-and-test` (#19).
+- Extract `src/bank2luca/cli_render.py` and `src/bank2luca/statement_parser.py` with full backwards-compatible re-exports (#20).
+- Add shared size-capped `iter_zip_xml_members()` helper in `src/bank2luca/safe_xml.py` and update `README.md` module table (#20).
+
+### Changed & Refactored
+- Reuse `iter_zip_xml_members()` across `auto_discover.py`, `company_identity.py`, and `journal_learner.py` (#20).
+- Remove duplicate noise-stripping pass on `party` in `sanitizer.build_clean_description()` and precompile hot-path regexes in `bank_registry.py` and `bank_account_selectors.py` (#20).
+- Reduce McCabe complexity to `C901 <= 10` across all 9 flagged functions (0 violations across `src/`) (#20).
+- Update `.github/ISSUE_TEMPLATE/bug_report.yml` placeholder version to `0.6.0`.
+
 ## [0.5.0] - 2026-12-28
 
 ### Added
