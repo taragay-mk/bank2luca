@@ -233,13 +233,30 @@ class MemoryStore:
         return sorted(items, key=lambda r: r.ingested_at)
 
     def export_to(self, output_path: Path) -> Path:
-        """Hafızayı dışa aktarılabilir bir JSON dosyasına yazar."""
+        """Hafızayı dışa aktarılabilir bir JSON dosyasına atomik olarak yazar."""
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
+        tmp_path = output_path.with_suffix(f"{output_path.suffix}.tmp")
+        tmp_path.write_text(
             json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        tmp_path.replace(output_path)
         return output_path
+
+    @staticmethod
+    def _merge_positive_counts(target: dict[str, int], incoming: Any) -> None:
+        if not isinstance(incoming, dict):
+            return
+        for key, cnt in incoming.items():
+            if isinstance(cnt, bool):
+                continue
+            try:
+                cnt_int = int(cnt)
+            except (TypeError, ValueError):
+                continue
+            if cnt_int > 0:
+                key_str = str(key)
+                target[key_str] = target.get(key_str, 0) + cnt_int
 
     def import_from(self, input_path: Path) -> dict[str, int]:
         """Dışarıdan bir hafıza JSON dosyasını mevcut hafızayla birleştirir."""
@@ -247,25 +264,27 @@ class MemoryStore:
         if not isinstance(incoming, dict):
             raise ValueError("Geçersiz hafıza JSON biçimi.")
         merged_mappings = 0
-        for key, inc_entry in incoming.get("mappings", {}).items():
+        raw_mappings = incoming.get("mappings", {})
+        if not isinstance(raw_mappings, dict):
+            raise ValueError("Geçersiz hafıza mappings biçimi.")
+        for key, inc_entry in raw_mappings.items():
             if not isinstance(inc_entry, dict):
                 continue
             target = self.mappings.setdefault(
                 key,
                 {"account_code": "", "counts": {}, "directions": {}, "source": "import"},
             )
-            inc_counts = inc_entry.get("counts", {})
-            for code, cnt in inc_counts.items():
-                target["counts"][code] = target["counts"].get(code, 0) + int(cnt)
-            for dr, cnt in inc_entry.get("directions", {}).items():
-                target["directions"][dr] = target["directions"].get(dr, 0) + int(cnt)
+            self._merge_positive_counts(target["counts"], inc_entry.get("counts", {}))
+            self._merge_positive_counts(target["directions"], inc_entry.get("directions", {}))
             if target["counts"]:
                 target["account_code"] = max(target["counts"], key=lambda c: target["counts"][c])
             merged_mappings += 1
 
         merged_files = 0
-        for sha, rec in incoming.get("ingested_files", {}).items():
-            if sha not in self.ingested_files and isinstance(rec, dict):
-                self.ingested_files[sha] = rec
-                merged_files += 1
+        raw_files = incoming.get("ingested_files", {})
+        if isinstance(raw_files, dict):
+            for sha, rec in raw_files.items():
+                if sha not in self.ingested_files and isinstance(rec, dict):
+                    self.ingested_files[sha] = rec
+                    merged_files += 1
         return {"mappings": merged_mappings, "ingested_files": merged_files}

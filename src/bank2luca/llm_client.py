@@ -117,10 +117,11 @@ def _probe_ollama_tags(
 
 
 def _start_ollama_serve() -> bool:
-    if shutil.which("ollama") is None:
+    ollama_bin = shutil.which("ollama")
+    if ollama_bin is None:
         return False
     subprocess.Popen(
-        ["ollama", "serve"],
+        [ollama_bin, "serve"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
@@ -403,11 +404,7 @@ class OllamaClient:
             if not is_closed_account(acc.name)
             and not any(
                 other != acc.code
-                and (
-                    other.startswith(f"{acc.code}.")
-                    or other.startswith(f"{acc.code}-")
-                    or other.startswith(f"{acc.code}/")
-                )
+                and other.startswith((f"{acc.code}.", f"{acc.code}-", f"{acc.code}/"))
                 for other in cand_codes
             )
         }

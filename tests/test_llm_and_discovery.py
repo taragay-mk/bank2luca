@@ -214,7 +214,7 @@ def test_ensure_ollama_ready_autostarts_when_down(monkeypatch) -> None:
     assert status.model == "qwen3:4b"
     assert status.started_process is True
     assert status.warning == ""
-    assert popen_calls == [["ollama", "serve"]]
+    assert popen_calls == [["/usr/bin/ollama", "serve"]]
 
 
 def test_ensure_ollama_ready_warns_when_no_models(monkeypatch) -> None:

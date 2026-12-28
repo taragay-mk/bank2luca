@@ -120,7 +120,20 @@ def init_profile_file(
     if not clean_name:
         raise ValueError("Profil adı boş olamaz.")
     filename = clean_name if clean_name.endswith(".toml") else f"{clean_name}.toml"
-    target = output_path or (workspace.profiles_dir / filename)
+    if output_path is None:
+        if (
+            "/" in filename
+            or "\\" in filename
+            or Path(filename).name != filename
+            or ".." in Path(filename).parts
+        ):
+            raise ValueError(f"Geçersiz profil adı: {profile_name!r}")
+        profiles_root = workspace.profiles_dir.resolve()
+        target = (profiles_root / filename).resolve()
+        if not target.is_relative_to(profiles_root):
+            raise ValueError(f"Geçersiz profil adı: {profile_name!r}")
+    else:
+        target = output_path
     target.parent.mkdir(parents=True, exist_ok=True)
 
     template = get_asset_text("assets", "profiles", f"{clean_base}.toml")
