@@ -13,7 +13,7 @@ from typing import Any
 from bank2luca.booked_ledger import BookedLedgerIndex
 from bank2luca.chart import ChartOfAccounts
 from bank2luca.llm_client import OllamaClient
-from bank2luca.llm_guards import validate_post_llm_decision
+from bank2luca.llm_guards import validate_post_llm_decision, violates_cari_name_match
 from bank2luca.luca_writer import (
     MAX_ROWS_PER_SHEET,
     build_voucher_lines,
@@ -368,6 +368,12 @@ def _pick_chart_or_memory(
     if chart_dec is not None and (chart_dec.confidence >= 0.85 or row.counterparty):
         return chart_dec
     if mem_dec is not None:
+        if len(chart) > 0:
+            mem_name = chart.name_of(mem_dec.account_code)
+            if mem_name and violates_cari_name_match(
+                row, mem_dec.account_code, mem_name, own_company_name
+            ):
+                return chart_dec
         return mem_dec
     return chart_dec
 

@@ -127,7 +127,10 @@ UNIVERSAL_REF_NO_RE = re.compile(
     r"|\bkurum\s*kod(?:u)?\s*[:=]?\s*[a-zA-Z0-9\-/]*"
     r"|[\d.,]+\s*(?:TRY|TL|USD|EUR|GBP|CHF)\s*[ÜUüu][Zz]\.?"
     r"|\bH\d{10,}\b"
-    r"|\*{3,}"
+    r"|\bOD\*+"
+    r"|\*{2,}"
+    r"|\b\d[\d.,]*\s*tutar[ıiİI]nda\b"
+    r"|\bson\s+[öoÖO]deme\s+tarihl[iıİI]\b"
     r"|\b(?:v\.?\s*d\.?|vergi\s+dairesi)\s*:?\s*[^.,;\-\r\n]+?"
     r"(?=\s*(?:v\.?\s*n\.?|vkn|tckn|sorgu|ref|tr\d|[.,;\-]|$))"
     r"|\b(?:v\.?\s*n\.?|vkn|tckn)\s*:?\s*\d{10,11}\b"
@@ -161,13 +164,14 @@ UNIVERSAL_FILLER_PHRASES_RE = re.compile(
     r"|\banl[ıi]k\s+[öo]deme\b"
     r"|\bltd\.?\s*[şs]ti\.?\b"
     r"|\ba\.?\s*[şs]\.?(?=\s|$|[.,;\-)/])"
-    r"|\bt[üu]rkiye(?:\s+cumhuriyeti)?\b"
+    r"|\bt[üu]rk[iıİI]ye(?:\s+cumhur[iıİI]yet[iıİI])?\b"
+    r"|\bcumhur[iıİI]yet[iıİI]\b"
     r"|\bt\.\s*c\.?"
-    r"|\b(?:hesab[ıi]ndan|hesab[ıi]na|taraf[ıi]ndan|taraf[ıi]na|aktar[ıi]lan|gelen|giden|yap[ıi]lan|"
-    r"yap[ıi]lm[ıi][şs]t[ıi]r|fast|eft|havale|transfer|[öo]demesi|[öo]deme|bedeli|bedel|"
-    r"limited|anonim|[şs]irketi|[şs]irket|sanayi|ticaret|ithalat|ihracat|"
-    r"san\.?|tic\.?|ith\.?|ihr\.?|ltd\.?|[şs]ti\.?|tarihli|nolu|no['’]?lu|"
-    r"iban|merkez|nezdindeki|nezdinde|ve)\b",
+    r"|\b(?:hesab[ıiİI]ndan|hesab[ıiİI]na|taraf[ıiİI]ndan|taraf[ıiİI]na|aktar[ıiİI]lan|gelen|giden|yap[ıiİI]lan|"
+    r"yap[ıiİI]lm[ıiİI][şsŞS]t[ıiİI]r|fast|eft|havale|transfer|[öoÖO]demesi|[öoÖO]deme|bedeli|bedel|"
+    r"limited|anonim|[şsŞS]irketi|[şsŞS]irket|sanayi|ticaret|ithalat|ihracat|"
+    r"san\.?|tic\.?|ith\.?|ihr\.?|ltd\.?|[şsŞS]ti\.?|tarihli|nolu|no['’]?lu|"
+    r"iban|merkez|nezdindeki|nezdinde|ait|ve)\b",
     re.IGNORECASE,
 )
 # Kur (49,8219000) ve tutar (125000,00) parçalarına dokunmadan bağımsız 6+ haneli kodları siler

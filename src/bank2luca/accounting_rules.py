@@ -203,6 +203,16 @@ def match_generic_accounting_rule(
     if loan_dec is not None:
         return loan_dec
 
+    # Personel icra kesintisi ödemesi -> 369.* (vergi dairesi kuralından ÖNCE)
+    icra_dec = _match_payroll_icra_369(row, folded, chart)
+    if icra_dec is not None:
+        return icra_dec
+
+    # Bakanlık yetki belgesi / harç tahsilatı -> açık 770.* (vergi resim harçlar)
+    permit_dec = _match_permit_fee_770(row, folded, chart)
+    if permit_dec is not None:
+        return permit_dec
+
     # 5b: Vadeli faiz geliri (642.*), stopaj (193.*), finansman faiz gideri (780.*)
     interest_dec = _match_interest_and_tax(
         row,
@@ -653,3 +663,64 @@ def _match_pos_and_bank_fees(
                 rule_id="bank_fee_fallback",
             )
     return None
+
+
+_ICRA_CONTEXT_WORDS = ("odeme", "kesinti", "dosya", "daire", "maas", "personel")
+_PERMIT_FEE_CONTEXT_WORDS = ("bakanlig", "ulastirma", "tahsilat", "harc", "odeme")
+
+
+def _match_payroll_icra_369(
+    row: StatementRow,
+    folded: str,
+    chart: ChartOfAccounts,
+) -> MatchDecision | None:
+    if row.direction != "out" or "icra" not in folded:
+        return None
+    if not any(w in folded for w in _ICRA_CONTEXT_WORDS):
+        return None
+    acc = find_unique_leaf(chart, "369", lambda a: "icra" in fold_turkish(a.name))
+    if acc is None:
+        return None
+    return MatchDecision(
+        account_code=acc.code,
+        account_name=acc.name,
+        source="rule",
+        confidence=0.92,
+        reason="Personel icra kesintisi ödemesi (369)",
+        review_required=False,
+        rule_id="payroll_icra_369",
+    )
+
+
+def _match_permit_fee_770(
+    row: StatementRow,
+    folded: str,
+    chart: ChartOfAccounts,
+) -> MatchDecision | None:
+    if row.direction != "out" or "yetki belgesi" not in folded:
+        return None
+    if not any(w in folded for w in _PERMIT_FEE_CONTEXT_WORDS):
+        return None
+    acc = find_unique_leaf(
+        chart,
+        "770",
+        lambda a: (
+            not is_forbidden_personnel_770(a.name)
+            and all(w in fold_turkish(a.name) for w in ("vergi", "resim", "harc"))
+        ),
+    ) or find_unique_leaf(
+        chart,
+        "770",
+        lambda a: not is_forbidden_personnel_770(a.name) and "harc" in fold_turkish(a.name),
+    )
+    if acc is None:
+        return None
+    return MatchDecision(
+        account_code=acc.code,
+        account_name=acc.name,
+        source="rule",
+        confidence=0.90,
+        reason="Yetki belgesi / resmi harç ödemesi (770)",
+        review_required=False,
+        rule_id="permit_fee_770",
+    )

@@ -34,6 +34,11 @@ VAKIF_TRANSFER_RE = re.compile(
     r"(giden|gelen)?\s*(FAST|EFT|HAVALE)?",
     re.IGNORECASE,
 )
+TARAFINDAN_TRANSFER_RE = re.compile(
+    r"(?:sorgu\s+numaral[ıiİI]|sorgu\s+no['’]?lu)\s+(.+?)\s+taraf[ıiİI]ndan\s+(.+?)\s+"
+    r"taraf[ıiİI]na\s+(gelen|giden)?\s*(FAST|EFT|HAVALE|TRANSFER)?",
+    re.IGNORECASE | re.UNICODE,
+)
 IBAN_TRANSFER_RE = re.compile(
     r"TR\d{2}[\s\d\-]{20,30}\s+no['’]?lu\s+(.+?)\s+hesab[ıi]ndan\s+"
     r"TR\d{2}[\s\d\-]{20,30}\s+no['’]?lu\s+(.+?)\s+hesab[ıi]na",
@@ -226,6 +231,47 @@ def _pick_counterparty(sender: str, receiver: str, own_company: str, direction: 
     return sender if direction == "in" else (receiver or sender)
 
 
+def _extract_directional_match(
+    compact: str,
+    pattern: re.Pattern[str],
+    own_company: str,
+    direction: str,
+) -> tuple[str, str] | None:
+    match = pattern.search(compact)
+    if not match:
+        return None
+    sender = _clean_party_name(match.group(1))
+    receiver = _clean_party_name(match.group(2))
+    verb = (match.group(3) or "").lower()
+    kind = (match.group(4) or "transfer").upper()
+    eff_dir = "in" if verb == "gelen" else ("out" if verb == "giden" else direction)
+    party = _pick_counterparty(sender, receiver, own_company, eff_dir)
+    action = f"Gelen {kind}" if eff_dir == "in" else f"Giden {kind}"
+    return party, action
+
+
+def _extract_participation_parties(
+    compact: str,
+    own_company: str,
+    direction: str,
+) -> tuple[str, str] | None:
+    amir_m = PARTICIPATION_AMIR_RE.search(compact)
+    lehdar_m = PARTICIPATION_LEHDAR_RE.search(compact)
+    if not (amir_m or lehdar_m):
+        return None
+    sender = _clean_party_name(amir_m.group(1)) if amir_m else ""
+    receiver = _clean_party_name(lehdar_m.group(1)) if lehdar_m else ""
+    if sender and receiver and own_company:
+        if _same_entity(sender, own_company) and _same_entity(receiver, own_company):
+            return sender, "Şirket içi virman"
+        party = _pick_counterparty(sender, receiver, own_company, direction)
+        return party, "Gelen transfer" if direction == "in" else "Giden transfer"
+    chosen = sender or receiver
+    if chosen and not _same_entity(chosen, own_company):
+        return chosen, "Gelen transfer" if direction == "in" else "Giden transfer"
+    return None
+
+
 def extract_transfer_parties(
     text: str,
     *,
@@ -243,21 +289,9 @@ def extract_transfer_parties(
         if party and not _same_entity(party, own_company):
             return party, "Gelen FAST"
 
-    amir_m = PARTICIPATION_AMIR_RE.search(compact)
-    lehdar_m = PARTICIPATION_LEHDAR_RE.search(compact)
-    if amir_m or lehdar_m:
-        sender = _clean_party_name(amir_m.group(1)) if amir_m else ""
-        receiver = _clean_party_name(lehdar_m.group(1)) if lehdar_m else ""
-        if sender and receiver and own_company:
-            if _same_entity(sender, own_company) and _same_entity(receiver, own_company):
-                return sender, "Şirket içi virman"
-            party = _pick_counterparty(sender, receiver, own_company, direction)
-            action = "Gelen transfer" if direction == "in" else "Giden transfer"
-            return party, action
-        chosen = sender or receiver
-        if chosen and not _same_entity(chosen, own_company):
-            action = "Gelen transfer" if direction == "in" else "Giden transfer"
-            return chosen, action
+    part_hit = _extract_participation_parties(compact, own_company, direction)
+    if part_hit is not None:
+        return part_hit
 
     refund_m = REFUND_RE.search(compact)
     if refund_m:
@@ -273,16 +307,10 @@ def extract_transfer_parties(
         action = "Gelen havale" if direction == "in" else "Giden havale"
         return party, action
 
-    v_match = VAKIF_TRANSFER_RE.search(compact)
-    if v_match:
-        sender = _clean_party_name(v_match.group(1))
-        receiver = _clean_party_name(v_match.group(2))
-        verb = (v_match.group(3) or "").lower()
-        kind = (v_match.group(4) or "transfer").upper()
-        eff_dir = "in" if verb == "gelen" else ("out" if verb == "giden" else direction)
-        party = _pick_counterparty(sender, receiver, own_company, eff_dir)
-        action = f"Gelen {kind}" if eff_dir == "in" else f"Giden {kind}"
-        return party, action
+    for pattern in (VAKIF_TRANSFER_RE, TARAFINDAN_TRANSFER_RE):
+        hit = _extract_directional_match(compact, pattern, own_company, direction)
+        if hit is not None:
+            return hit
 
     return "", ""
 

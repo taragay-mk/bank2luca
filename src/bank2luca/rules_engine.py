@@ -213,6 +213,17 @@ def _resolve_rule_account(
     return resolved if resolved is not None else (UNMATCHED_FALLBACK_CODE, "", False, True, "")
 
 
+_PRIVATE_INSURANCE_KEYWORDS = ("sigorta", "police", "kasko", "ferdi kaza", "trafik", "zeyil")
+
+
+def _is_private_insurance_not_sgk(folded: str, rule_id: str) -> bool:
+    if rule_id != "sgk_odeme":
+        return False
+    if "sgk" in folded or "sosyal guvenlik" in folded:
+        return False
+    return any(kw in folded for kw in _PRIVATE_INSURANCE_KEYWORDS)
+
+
 class RulesEngine:
     """Banka hareketlerini öncelikli kural listesine göre sınıflandırır."""
 
@@ -243,6 +254,8 @@ class RulesEngine:
             if not _amount_in_range(abs_amount, rule):
                 continue
             if not _rule_matches_text(folded, raw_text, rule):
+                continue
+            if _is_private_insurance_not_sgk(folded, rule.rule_id):
                 continue
             code, acc_name, resolved, needs_review, extra_note = _resolve_rule_account(
                 rule,

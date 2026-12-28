@@ -18,7 +18,21 @@ from bank2luca.rules_engine import (
 )
 from bank2luca.tabular import fold_turkish
 
-CARI_STRICT_PREFIXES = ("120", "320", "196", "331", "431", "336", "159")
+CARI_STRICT_PREFIXES = (
+    "120",
+    "320",
+    "196",
+    "331",
+    "431",
+    "336",
+    "159",
+    "340",
+    "349",
+    "127",
+    "329",
+    "339",
+    "136",
+)
 GENERIC_SECTOR_WORDS = frozenset(
     {
         "lojistik",
@@ -53,12 +67,13 @@ def _violates_bank_cross_check(
     return bool(stmt_banks and cand_banks and not (stmt_banks & cand_banks))
 
 
-def _violates_cari_name_match(
+def violates_cari_name_match(
     row: StatementRow,
     code: str,
     account_name: str,
     own_company_name: str,
 ) -> bool:
+    """Cari hesap adının açıklamadaki ayırt edici kelimelerle tutarsız olup olmadığını döndürür."""
     if not code.startswith(CARI_STRICT_PREFIXES):
         return False
     acc_tokens = extract_distinctive_tokens(strip_intermediary_bank_names(account_name))
@@ -164,7 +179,7 @@ def validate_post_llm_decision(
         return None
     if _violates_third_party_102_guard(row, code, own_company_name):
         return None
-    if _violates_cari_name_match(row, code, name, own_company_name):
+    if violates_cari_name_match(row, code, name, own_company_name):
         return None
     if (
         own_company_name
