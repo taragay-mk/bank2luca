@@ -140,7 +140,8 @@ def _build_akpos_lines(
     comm_detail: str,
     document_type: str,
 ) -> list[VoucherLine]:
-    assert row.commission_amount is not None
+    if row.commission_amount is None:
+        raise ValueError("AKPOS komisyon tutarı (commission_amount) eksik.")
     ks_amount = quantize_money(row.commission_amount)
     gross_amount = raw_amount + ks_amount
     comm_code = row.commission_account_code.strip() or UNMATCHED_FALLBACK_CODE
@@ -355,7 +356,8 @@ def write_luca_workbook(
 
     if not chunks:
         ws = default_ws
-        assert ws is not None
+        if ws is None:
+            raise ValueError("Çalışma kitabı aktif sayfası oluşturulamadı.")
         ws.title = "Luca_Fis_01"
         ws.append(list(LUCA_HEADERS))
         _style_header(ws)
@@ -365,7 +367,8 @@ def write_luca_workbook(
 
     for chunk_idx, chunk in enumerate(chunks, start=1):
         ws = default_ws if chunk_idx == 1 else wb.create_sheet()
-        assert ws is not None
+        if ws is None:
+            raise ValueError("Çalışma kitabı sayfası oluşturulamadı.")
         ws.title = f"Luca_Fis_{chunk_idx:02d}"
         ws.append(list(LUCA_HEADERS))
         for line in chunk:
@@ -417,7 +420,8 @@ def write_review_report(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
     ws = wb.active
-    assert ws is not None
+    if ws is None:
+        raise ValueError("İnceleme raporu aktif sayfası oluşturulamadı.")
     ws.title = "Inceleme_Raporu"
     ws.append(list(REVIEW_HEADERS))
 

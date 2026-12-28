@@ -400,8 +400,8 @@ class OllamaClient:
             return None
 
         cand_codes = {acc.code.strip() for acc in candidates}
-        allowed_codes = {
-            acc.code: acc.name
+        leaf_candidates = [
+            acc
             for acc in candidates
             if not is_closed_account(acc.name)
             and not any(
@@ -409,7 +409,9 @@ class OllamaClient:
                 and other.startswith((f"{acc.code}.", f"{acc.code}-", f"{acc.code}/"))
                 for other in cand_codes
             )
-        }
+        ]
+        visible_candidates = leaf_candidates[:15]
+        allowed_codes = {acc.code: acc.name for acc in visible_candidates}
         if not allowed_codes:
             return None
         desc_key = " ".join((row.sanitized_description or row.description).casefold().split())
@@ -424,10 +426,7 @@ class OllamaClient:
             self.llm_cache_hits += 1
             return self._decision_cache[cache_key]
 
-        prompt = _build_suggestion_prompt(
-            row,
-            [acc for acc in candidates if acc.code in allowed_codes],
-        )
+        prompt = _build_suggestion_prompt(row, visible_candidates)
         payload = build_chat_payload(
             model=model,
             prompt=prompt,

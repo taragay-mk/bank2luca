@@ -354,7 +354,7 @@ def resolve_group_sum_matches(
         account_name = chart.name_of(counter_code) if chart is not None else ""
         note = (
             f"Aynı gün grup toplamı eşleşmesi "
-            f"({len(indices)} parça = {_format_money_tr(total_amount)})"
+            f"({len(indices)} parça = {_format_money_tr(total_amount)} {curr})"
         )
         for i in indices:
             row, _old_dec = updated[i]

@@ -107,12 +107,13 @@ def _pick_bank_scoped_leaf(
     exclude_substrings: tuple[str, ...] = (),
     tie_break_word: str = "",
 ) -> AccountInfo | None:
-    """Açık alt hesapları önce aktif `102` bankasıyla, sonra metin/hafızayla seçer."""
+    """Açık alt hesapları önce `exclude_substrings`, sonra aktif 102/metin/hafıza ile seçer.
+
+    `exclude_substrings` tüm alt hesapları elerse geriye kalan `leaves` havuzuna geri düşer.
+    """
     leaves = chart.leaf_accounts(prefix)
     if not leaves:
         return None
-    if len(leaves) == 1:
-        return leaves[0]
 
     filtered = (
         [a for a in leaves if not any(ex in fold_turkish(a.name) for ex in exclude_substrings)]
@@ -120,6 +121,8 @@ def _pick_bank_scoped_leaf(
         else leaves
     )
     base = filtered or leaves
+    if len(base) == 1:
+        return base[0]
     pool = [a for a in base if any(w in fold_turkish(a.name) for w in preferred_words)] or base
 
     for bank_keys in (

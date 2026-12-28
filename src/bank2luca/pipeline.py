@@ -37,7 +37,7 @@ from bank2luca.rules_engine import (
     RulesEngine,
     extract_akpos_ks_amount,
     is_akpos_row,
-    load_effective_virman_tags,
+    load_effective_rules_and_virman_tags,
     match_generic_accounting_rule,
     match_self_company_virman,
     resolve_akpos_accounts,
@@ -233,6 +233,20 @@ def _pick_chart_or_memory(
     return chart_dec
 
 
+def _reject_self_account(
+    decision: MatchDecision | None,
+    bank_account_code: str,
+) -> MatchDecision | None:
+    if (
+        decision is not None
+        and bank_account_code
+        and decision.account_code != UNMATCHED_FALLBACK_CODE
+        and decision.account_code.strip() == bank_account_code.strip()
+    ):
+        return None
+    return decision
+
+
 def _match_toml_rule(
     row: StatementRow,
     rules_engine: RulesEngine,
@@ -250,11 +264,7 @@ def _match_toml_rule(
         return None, None
     if cand_rule.source == "unmatched":
         return None, cand_rule
-    if (
-        bank_account_code
-        and cand_rule.account_code == bank_account_code
-        and cand_rule.rule_id == "kurumsal_virman"
-    ):
+    if _reject_self_account(cand_rule, bank_account_code) is None:
         return None, None
     return cand_rule, None
 
@@ -283,12 +293,15 @@ def _classify_row(
         return _apply_fx_decision_rules(row, self_virman, chart, tcmb_info=tcmb_info)
 
     unresolved_rule_fallback: MatchDecision | None = None
-    decision = match_generic_accounting_rule(
-        row,
-        chart,
-        bank_account_code=bank_account_code,
-        opposite_102_code=opposite_102_code,
-        memory=memory,
+    decision = _reject_self_account(
+        match_generic_accounting_rule(
+            row,
+            chart,
+            bank_account_code=bank_account_code,
+            opposite_102_code=opposite_102_code,
+            memory=memory,
+        ),
+        bank_account_code,
     )
     if decision is None:
         decision, unresolved_rule_fallback = _match_toml_rule(
@@ -296,8 +309,11 @@ def _classify_row(
         )
     if decision is None:
         excluded_mem = chart.closed_codes | ({bank_account_code} if bank_account_code else set())
-        decision = _pick_chart_or_memory(
-            row, memory, chart, excluded_mem, own_company_name=own_company_name
+        decision = _reject_self_account(
+            _pick_chart_or_memory(
+                row, memory, chart, excluded_mem, own_company_name=own_company_name
+            ),
+            bank_account_code,
         )
     if decision is None:
         base_unmatched = unresolved_rule_fallback or MatchDecision(
@@ -813,8 +829,10 @@ def run_statement_pipeline(
     )
     if llm_client is not None:
         llm_client.reset_stats()
-    rules_engine = RulesEngine.from_workspace(workspace.local_rules_path)
-    local_virman_tags = load_effective_virman_tags(workspace.local_rules_path)
+    effective_rules, local_virman_tags = load_effective_rules_and_virman_tags(
+        workspace.local_rules_path
+    )
+    rules_engine = RulesEngine(effective_rules)
     decisions = _classify_statement_rows(
         pending_rows,
         rules_engine,
