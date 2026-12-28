@@ -2,6 +2,37 @@
 
 All notable changes to `bank2luca` are documented in this file.
 
+## [0.6.8] - 2026-12-28
+
+### Added
+- `memory.py`, `cli.py`, `SECURITY.md`: Add `bank2luca forget <pattern> [--dry-run]` subcommand for KVKK/GDPR local memory erasure (matching `mappings` keys and `bank_map` keys/values case-insensitively) and document local data retention & erasure.
+
+### Security
+- `llm_client.py`, `cli.py`: Restrict `http://` Ollama URLs to loopback hosts (`127.0.0.1`, `localhost`, `::1`); require `https://` and explicit `--allow-remote-llm` opt-in (with KVKK/GDPR warning) for remote endpoints.
+- `llm_client.py`, `normalization.py`: Never send raw `row.description` in LLM prompts (`sanitize_description(..., strip_iban=True)` fallback when `sanitized_description` is empty), and mask email addresses and Turkish mobile numbers in the LLM-bound path only.
+- `workspace.py`: Apply POSIX `0o600` owner-only permissions in `atomic_write_text()` before `replace()` so workspace state files (`data/memory.json`, `data/accounts_cache.json`, exported JSON) are protected on multi-user systems.
+
+### Performance
+- `cli.py`, `journal_learner.py`, `booked_ledger.py`, `pipeline.py`, `memory.py`: Share per-run `sha_cache`, `journal_cache`, `muavin_cache`, and preloaded `effective_rules_bundle` across `_cmd_auto` stages to avoid redundant hashing and parsing.
+- `pdf_reader.py`: Short-circuit PDF digital-text detection once `MIN_DIGITAL_TEXT_CHARS` is reached.
+- `virman_index.py`: Bucket `CrossStatementIndex` by `(direction, txn_date)` and index `IntraCompanyTransferRegistry` by `(min_bank, max_bank, txn_date)` / `(other_bank, txn_date)`.
+- `memory.py`: Cache precomputed `frozenset[str]` token sets in `MemoryStore._token_cache` for `_fuzzy_lookup()`.
+
+### Fixed
+- `tabular.py`: Retry `cp1254` in `_decode_csv_text()` when UTF-8 decoding fails beyond the initial 64 KiB sample and log a warning when `\ufffd` replacements are required.
+- `tcmb.py`: Log a warning when `tcmb_rates_cache.json` cannot be parsed instead of silently returning.
+
+## [0.6.7] - 2026-12-28
+
+### Added
+- `luca_verifier.py`, `cli.py`, `cli_render.py`: Add read-only `bank2luca verify [files...]` subcommand (defaulting to `output/*_luca*.xlsx`) validating 14-column (`A:N`) headers, `<= 400` data rows per sheet, exact `Decimal` per-voucher `Borç == Alacak` balance across all sheets, single unique `Evrak No` per voucher, `Fiş Tarihi == Evrak Tarihi`, non-empty `Hesap Kodu` (warning on `999.99.999`), `Belge Türü == "MF"`, unescaped formula prefixes (via `read_xlsx_all_sheets(..., data_only=False)`), and `is_edefter_safe` text checks.
+
+### Fixed
+- `pdf_reader.py`: Restrict `_detect_pdf_currency()`'s amount-suffix fallback to header lines before the transaction table so a single FX mention in a page-1 transaction description cannot reclassify a `TRY` PDF statement.
+- `virman_index.py`, `pipeline.py`: Track leg `direction` in `IntraCompanyTransferRegistry.check_and_register()` so same-day round-trip `A → B` and `B → A` transfers of identical amount are not falsely suppressed as duplicates.
+- `pipeline.py`, `cli.py`: Disambiguate colliding output workbook names across multi-subfolder runs via `reserved_output_paths` so statements sharing a filename stem do not overwrite each other.
+- `cli_render.py`: Clamp per-row `det_count` at `0` in `_render_overall_summary()` so `Det.%` can never display a negative percentage.
+
 ## [0.6.6] - 2026-12-28
 
 ### Fixed

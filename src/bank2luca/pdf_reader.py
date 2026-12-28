@@ -172,6 +172,18 @@ def _extract_currency_tokens_from_amounts(text: str) -> set[str]:
     return found
 
 
+def _header_lines_before_table(text: str) -> str:
+    kept: list[str] = []
+    for line in (text or "").splitlines():
+        folded = fold_turkish(line)
+        if not folded:
+            continue
+        if "tarih" in folded and any(tok in folded for tok in ("bakiye", "tutar", "aciklama")):
+            break
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def _detect_pdf_currency(text: str) -> tuple[str, bool]:
     label_hits: set[str] = set()
     for match in _HEADER_CURRENCY_LABEL_RE.finditer(text or ""):
@@ -183,7 +195,8 @@ def _detect_pdf_currency(text: str) -> tuple[str, bool]:
     if len(label_hits) > 1:
         return "TRY", False
 
-    amount_hits = _extract_currency_tokens_from_amounts(text)
+    header_only = _header_lines_before_table(text)
+    amount_hits = _extract_currency_tokens_from_amounts(header_only)
     if len(amount_hits) == 1:
         return next(iter(amount_hits)), True
     return "TRY", False
@@ -652,12 +665,25 @@ def _cross_check_totals(
             warnings.append(f"Toplam Yatırılan farkı: PDF={abs(total_deposits)}, okunan={calc_in}")
 
 
+def _has_sufficient_digital_text(pages: list[Any], min_chars: int) -> bool:
+    total = 0
+    for page in pages:
+        text = page.extract_text() or ""
+        total += len(_WHITESPACE_RE.sub("", text))
+        if total >= min_chars:
+            return True
+    return False
+
+
 def read_pdf_statement(path: Path) -> PdfReadResult:
     """Dijital banka ekstresi PDF dosyasını koordinat + bakiye kapısı ile okur."""
     with pdfplumber.open(path) as pdf:
         first_text = pdf.pages[0].extract_text() or "" if pdf.pages else ""
-        all_len = sum(len(re.sub(r"\s+", "", p.extract_text() or "")) for p in pdf.pages)
-        if all_len < MIN_DIGITAL_TEXT_CHARS:
+        first_len = len(_WHITESPACE_RE.sub("", first_text))
+        is_digital = first_len >= MIN_DIGITAL_TEXT_CHARS or _has_sufficient_digital_text(
+            pdf.pages[1:], MIN_DIGITAL_TEXT_CHARS - first_len
+        )
+        if not is_digital:
             return PdfReadResult(
                 rows=[],
                 header_text=first_text,

@@ -269,7 +269,7 @@ def test_ensure_ollama_ready_no_autostart_and_remote_url(monkeypatch) -> None:
             http_client=http_client,
         )
         status_remote = ensure_ollama_ready(
-            OllamaConfig(base_url="http://192.168.1.10:11434"),
+            OllamaConfig(base_url="https://ollama.example.invalid", allow_remote=True),
             auto_start=True,
             http_client=http_client,
         )

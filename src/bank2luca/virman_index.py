@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
@@ -60,9 +60,27 @@ class CrossStatementIndex:
 
     def __init__(self) -> None:
         self._entries: list[CrossStatementEntry] = []
+        self._by_dir_date: dict[tuple[str, date], list[CrossStatementEntry]] = defaultdict(list)
 
     def __len__(self) -> int:
         return len(self._entries)
+
+    def _append_entry(self, entry: CrossStatementEntry) -> None:
+        self._entries.append(entry)
+        self._by_dir_date[(entry.direction, entry.txn_date)].append(entry)
+
+    def _iter_window(
+        self,
+        direction: str,
+        txn_date: date,
+        day_tolerance: int,
+    ) -> list[CrossStatementEntry]:
+        out: list[CrossStatementEntry] = []
+        for delta in range(-day_tolerance, day_tolerance + 1):
+            bucket = self._by_dir_date.get((direction, txn_date + timedelta(days=delta)))
+            if bucket:
+                out.extend(bucket)
+        return out
 
     def add_statement_rows(
         self,
@@ -80,7 +98,7 @@ class CrossStatementIndex:
             amt = quantize_money(row.abs_amount)
             if amt <= Decimal("0.00"):
                 continue
-            self._entries.append(
+            self._append_entry(
                 CrossStatementEntry(
                     bank_code=clean_bank,
                     txn_date=row.txn_date,
@@ -101,7 +119,7 @@ class CrossStatementIndex:
         for item in entries:
             if not item.account_code.startswith("102") or item.amount_tl <= Decimal("0.00"):
                 continue
-            self._entries.append(
+            self._append_entry(
                 CrossStatementEntry(
                     bank_code=item.account_code.strip(),
                     txn_date=item.entry_date,
@@ -128,10 +146,8 @@ class CrossStatementIndex:
         row_amt = quantize_money(row.abs_amount)
         row_tl = resolve_row_tl_amount(row)
         matches: list[CrossStatementEntry] = []
-        for entry in self._entries:
-            if entry.bank_code == clean_bank or entry.direction != opposite_dir:
-                continue
-            if abs((row.txn_date - entry.txn_date).days) > VIRMAN_DAY_TOLERANCE:
+        for entry in self._iter_window(opposite_dir, row.txn_date, VIRMAN_DAY_TOLERANCE):
+            if entry.bank_code == clean_bank:
                 continue
             if not _matches_entry_amount(entry, row_curr, row_amt, row_tl):
                 continue
@@ -156,10 +172,8 @@ class CrossStatementIndex:
         total_q = quantize_money(abs(total_amount))
         total_tl_q = quantize_money(abs(total_tl)) if total_tl is not None else None
         matches: list[CrossStatementEntry] = []
-        for entry in self._entries:
-            if entry.bank_code == clean_bank or entry.direction != opposite_dir:
-                continue
-            if abs((txn_date - entry.txn_date).days) > day_tolerance:
+        for entry in self._iter_window(opposite_dir, txn_date, max(0, day_tolerance)):
+            if entry.bank_code == clean_bank:
                 continue
             if not _matches_entry_amount(entry, row_curr, total_q, total_tl_q):
                 continue
@@ -209,7 +223,12 @@ class IntraCompanyTransferRegistry:
     """Çoklu ekstre çalışmasında `102 ↔ 102` mükerrer virman/döviz takibi yapar."""
 
     def __init__(self) -> None:
-        self._records: list[tuple[date, str, str, Decimal, str, str]] = []
+        self._by_pair_date: dict[
+            tuple[str, str, date], list[tuple[Decimal, str, str, str | None]]
+        ] = defaultdict(list)
+        self._by_bank_date: dict[tuple[str, date], list[tuple[str, str, Decimal, str, str]]] = (
+            defaultdict(list)
+        )
 
     def find_opposite_102(
         self,
@@ -223,13 +242,13 @@ class IntraCompanyTransferRegistry:
             return None
         amount_q = quantize_money(abs(tl_amount))
         matches: set[str] = set()
-        for rec_date, rec_a, rec_b, rec_amt, _rec_file, rec_bank in self._records:
-            if rec_bank == bank_code or bank_code not in (rec_a, rec_b):
+        for delta in range(-VIRMAN_DAY_TOLERANCE, VIRMAN_DAY_TOLERANCE + 1):
+            bucket = self._by_bank_date.get((bank_code, txn_date + timedelta(days=delta)))
+            if not bucket:
                 continue
-            if abs((txn_date - rec_date).days) > VIRMAN_DAY_TOLERANCE:
-                continue
-            if abs(amount_q - rec_amt) <= FX_TL_TOLERANCE:
-                matches.add(rec_bank)
+            for _rec_a, _rec_b, rec_amt, _rec_file, rec_bank in bucket:
+                if abs(amount_q - rec_amt) <= FX_TL_TOLERANCE:
+                    matches.add(rec_bank)
         return next(iter(matches)) if len(matches) == 1 else None
 
     def check_and_register(
@@ -240,6 +259,7 @@ class IntraCompanyTransferRegistry:
         counter_code: str,
         tl_amount: Decimal | None,
         source_file: str,
+        direction: Literal["in", "out"] | None = None,
     ) -> tuple[str, str] | None:
         """Eşleşen ters bacak daha önce kaydedildiyse `(orig_file, orig_bank)` döndürür."""
         if not bank_code.startswith("102") or not counter_code.startswith("102"):
@@ -248,14 +268,24 @@ class IntraCompanyTransferRegistry:
             return None
         pair = (min(bank_code, counter_code), max(bank_code, counter_code))
         amount_q = quantize_money(abs(tl_amount))
-        for rec_date, rec_a, rec_b, rec_amt, rec_file, rec_bank in self._records:
-            if (rec_a, rec_b) != pair or rec_bank == bank_code:
+        for delta in range(-VIRMAN_DAY_TOLERANCE, VIRMAN_DAY_TOLERANCE + 1):
+            bucket = self._by_pair_date.get((pair[0], pair[1], txn_date + timedelta(days=delta)))
+            if not bucket:
                 continue
-            if abs((txn_date - rec_date).days) > VIRMAN_DAY_TOLERANCE:
-                continue
-            if abs(amount_q - rec_amt) <= FX_TL_TOLERANCE:
-                return rec_file, rec_bank
-        self._records.append((txn_date, pair[0], pair[1], amount_q, source_file, bank_code))
+            for rec_amt, rec_file, rec_bank, rec_dir in bucket:
+                if rec_bank == bank_code:
+                    continue
+                if direction is not None and rec_dir is not None and rec_dir == direction:
+                    continue
+                if abs(amount_q - rec_amt) <= FX_TL_TOLERANCE:
+                    return rec_file, rec_bank
+        self._by_pair_date[(pair[0], pair[1], txn_date)].append(
+            (amount_q, source_file, bank_code, direction)
+        )
+        other_bank = pair[1] if pair[0] == bank_code else pair[0]
+        self._by_bank_date[(other_bank, txn_date)].append(
+            (pair[0], pair[1], amount_q, source_file, bank_code)
+        )
         return None
 
 

@@ -27,22 +27,48 @@ def compute_file_sha256(path: Path) -> str:
 class MemoryStore:
     """JSON tabanlı müşteri hafızası (karşı hesap öğrenme + işlenmiş dosya kaydı)."""
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(
+        self,
+        path: Path | None = None,
+        *,
+        sha_cache: dict[Path, str] | None = None,
+    ) -> None:
         self.path = path
         self.mappings: dict[str, dict[str, Any]] = {}
         self.ingested_files: dict[str, dict[str, Any]] = {}
         self.bank_map: dict[str, str] = {}
         self.metadata: dict[str, Any] = {"version": MEMORY_SCHEMA_VERSION}
+        self._token_cache: dict[str, frozenset[str]] = {}
+        self._sha_cache: dict[Path, str] = sha_cache if sha_cache is not None else {}
+
+    def _index_mapping_key(self, key: str) -> None:
+        self._token_cache[key] = frozenset(key.split())
+
+    def _sha256(self, path: Path) -> str:
+        resolved = path.resolve()
+        cached = self._sha_cache.get(resolved)
+        if cached is not None:
+            return cached
+        digest = compute_file_sha256(path)
+        self._sha_cache[resolved] = digest
+        return digest
 
     @classmethod
-    def load(cls, path: Path) -> MemoryStore:
+    def load(
+        cls,
+        path: Path,
+        *,
+        sha_cache: dict[Path, str] | None = None,
+    ) -> MemoryStore:
         """Diskten hafıza dosyasını yükler; yoksa boş store döndürür."""
-        store = cls(path=path)
+        store = cls(path=path, sha_cache=sha_cache)
         if not path.is_file():
             return store
         raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             store.mappings = dict(raw.get("mappings", {}))
+            for key in store.mappings:
+                store._index_mapping_key(key)
             store.ingested_files = dict(raw.get("ingested_files", {}))
             store.bank_map = {
                 str(k): str(v).strip() for k, v in raw.get("bank_map", {}).items() if str(v).strip()
@@ -120,6 +146,7 @@ class MemoryStore:
         entry["account_code"] = best_code
         entry["source"] = source
         entry["updated_at"] = datetime.now(UTC).isoformat()
+        self._index_mapping_key(key)
         return key
 
     def lookup(
@@ -177,13 +204,16 @@ class MemoryStore:
         )
 
     def _fuzzy_lookup(self, key: str) -> dict[str, Any] | None:
-        key_tokens = set(key.split())
+        key_tokens = frozenset(key.split())
         if len(key_tokens) < 2:
             return None
         best_score = 0.0
         best_entry: dict[str, Any] | None = None
         for stored_key, entry in self.mappings.items():
-            stored_tokens = set(stored_key.split())
+            stored_tokens = self._token_cache.get(stored_key)
+            if stored_tokens is None:
+                stored_tokens = frozenset(stored_key.split())
+                self._token_cache[stored_key] = stored_tokens
             if not stored_tokens:
                 continue
             overlap = len(key_tokens & stored_tokens)
@@ -193,9 +223,29 @@ class MemoryStore:
                 best_entry = entry
         return best_entry
 
+    def forget(self, pattern: str, *, dry_run: bool = False) -> dict[str, int]:
+        """`pattern` içeren `mappings` ve `bank_map` kayıtlarını hafızadan siler."""
+        needle = pattern.strip().casefold()
+        if not needle:
+            raise ValueError("Silme deseni boş olamaz.")
+        matched_mappings = [k for k in self.mappings if needle in k.casefold()]
+        matched_bank_keys = [
+            k for k, v in self.bank_map.items() if needle in k.casefold() or needle in v.casefold()
+        ]
+        if not dry_run:
+            for key in matched_mappings:
+                self.mappings.pop(key, None)
+                self._token_cache.pop(key, None)
+            for key in matched_bank_keys:
+                self.bank_map.pop(key, None)
+        return {
+            "mappings": len(matched_mappings),
+            "bank_map": len(matched_bank_keys),
+        }
+
     def is_file_ingested(self, path: Path, kind: str | None = None) -> bool:
         """Dosyanın SHA-256 özetinin daha önce işlenip işlenmediğini kontrol eder."""
-        sha = compute_file_sha256(path)
+        sha = self._sha256(path)
         record = self.ingested_files.get(sha)
         if not record:
             return False
@@ -209,7 +259,7 @@ class MemoryStore:
         notes: str = "",
     ) -> IngestedFileRecord:
         """Dosyayı SHA-256 özetiyle `ingested_files` tablosuna kaydeder."""
-        sha = compute_file_sha256(path)
+        sha = self._sha256(path)
         record = IngestedFileRecord(
             sha256=sha,
             filename=path.name,
@@ -298,6 +348,7 @@ class MemoryStore:
             self._merge_positive_counts(target["directions"], inc_entry.get("directions", {}))
             if target["counts"]:
                 target["account_code"] = max(target["counts"], key=lambda c: target["counts"][c])
+            self._index_mapping_key(key)
             merged_mappings += 1
 
         merged_files = 0

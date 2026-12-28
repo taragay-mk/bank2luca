@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 import warnings
 from collections.abc import Sequence
@@ -15,6 +16,8 @@ from typing import Any
 from openpyxl import load_workbook
 
 from bank2luca.text_safety import clean_doc_no
+
+logger = logging.getLogger(__name__)
 
 TURKISH_FOLD_MAP = str.maketrans(
     {
@@ -239,6 +242,27 @@ def detect_csv_delimiter(sample_text: str, preferred: str = ";") -> str:
     return best
 
 
+def _decode_csv_text(path: Path, chosen_encoding: str) -> str:
+    raw_bytes = path.read_bytes()
+    try:
+        return raw_bytes.decode(chosen_encoding)
+    except UnicodeDecodeError:
+        if "utf-8" in chosen_encoding.lower():
+            try:
+                return raw_bytes.decode("cp1254")
+            except UnicodeDecodeError:
+                pass
+        decoded = raw_bytes.decode(chosen_encoding, errors="replace")
+        rep_count = decoded.count("\ufffd")
+        if rep_count > 0:
+            logger.warning(
+                "CSV kodlama uyarısı (%s): %d karakter yerine koyma (\ufffd) ile okundu.",
+                path.name,
+                rep_count,
+            )
+        return decoded
+
+
 def read_csv_rows(
     path: Path,
     encoding: str = "utf-8-sig",
@@ -246,7 +270,7 @@ def read_csv_rows(
 ) -> list[list[str]]:
     """CSV dosyasını `utf-8-sig`/`cp1254` algılamasıyla ham satır listesi olarak okur."""
     chosen_encoding = detect_csv_encoding(path, preferred=encoding)
-    raw_text = repair_turkish_mojibake(path.read_text(encoding=chosen_encoding, errors="replace"))
+    raw_text = repair_turkish_mojibake(_decode_csv_text(path, chosen_encoding))
     chosen_delim = delimiter or detect_csv_delimiter(raw_text)
     first_non_empty = next((ln for ln in raw_text.splitlines() if ln.strip()), "")
     if delimiter and first_non_empty and first_non_empty.count(delimiter) == 0:
@@ -282,7 +306,11 @@ def read_xlsx_rows(path: Path, sheet_name: str | None = None) -> list[list[Any]]
             wb.close()
 
 
-def read_xlsx_all_sheets(path: Path) -> list[tuple[str, list[list[Any]]]]:
+def read_xlsx_all_sheets(
+    path: Path,
+    *,
+    data_only: bool = True,
+) -> list[tuple[str, list[list[Any]]]]:
     """XLSX dosyasındaki tüm sayfaları `(sheet_name, rows)` listesi olarak okur."""
     with warnings.catch_warnings():
         warnings.filterwarnings(
@@ -290,7 +318,7 @@ def read_xlsx_all_sheets(path: Path) -> list[tuple[str, list[list[Any]]]]:
             message="Workbook contains no default style.*",
             category=UserWarning,
         )
-        wb = load_workbook(filename=path, read_only=True, data_only=True)
+        wb = load_workbook(filename=path, read_only=True, data_only=data_only)
         try:
             sheets: list[tuple[str, list[list[Any]]]] = []
             for name in wb.sheetnames:
