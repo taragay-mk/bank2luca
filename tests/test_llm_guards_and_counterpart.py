@@ -391,7 +391,7 @@ def test_contiguous_own_company_strip_try_currency_tiebreak_and_mid_truncation()
             ),
             AccountInfo(
                 code="120.04.0001",
-                name="GUL YILDIZ NAKLİYAT OTOMOTİV İNŞAAT TURİZM GIDA SAN. VE TİC. LTD. ŞTİ.",
+                name="CAN ORNEK NAKLİYAT OTOMOTİV İNŞAAT TURİZM GIDA SAN. VE TİC. LTD. ŞTİ.",
             ),
         ]
     )
@@ -423,7 +423,7 @@ def test_contiguous_own_company_strip_try_currency_tiebreak_and_mid_truncation()
 
     # 4) Satır içi kesik kelime ("OTOMOTİ" -> "OTOMOTİV") ve kısa 1. kelime + 2. kelime eşleşmesi
     dec_trunc = chart.match_counterpart(
-        "GUL YILDIZ NAKLİYAT OTOMOTİ INV2026000176 ft. ödemesi ( Türkiye Cumhuriyeti GUL YILDIZ",
+        "CAN ORNEK NAKLİYAT OTOMOTİ INV2026000176 ft. ödemesi ( Türkiye Cumhuriyeti CAN ORNEK",
         direction="in",
         own_company_name=own,
     )

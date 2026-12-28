@@ -155,7 +155,7 @@ def is_bank_fee_description(text: str) -> bool:
 
 
 def is_masked_card_payment_description(text: str) -> bool:
-    """Açıklamada maskeli 16 haneli kredi kartı numarası (`9792********6321`) olup olmadığı."""
+    """Açıklamada maskeli 16 haneli kredi kartı numarası (`0000********1234`) olup olmadığı."""
     return bool(text and MASKED_CARD_RE.search(text))
 
 

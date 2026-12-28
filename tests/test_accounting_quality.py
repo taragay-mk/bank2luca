@@ -250,14 +250,14 @@ def test_g_masked_credit_card_payment_maps_to_300(tmp_path: Path) -> None:
         [
             AccountInfo(code="102.01.001", name="VAKIFBANK TL", currency="TRY"),
             AccountInfo(code="102.02.001", name="AKBANK TL", currency="TRY"),
-            AccountInfo(code="300.01.6321", name="Kredi Kartı Borçları 6321", currency="TRY"),
+            AccountInfo(code="300.01.1234", name="Kredi Kartı Borçları 1234", currency="TRY"),
         ]
     )
     chart.save_cache(ws_paths.accounts_cache_path)
 
     stmt = tmp_path / "kart.csv"
     stmt.write_text(
-        "Tarih;Açıklama;Tutar\n12.12.2026;DİĞR 9792********6321 D.BED;-2.500,00\n",
+        "Tarih;Açıklama;Tutar\n12.12.2026;DİĞR 0000********1234 D.BED;-2.500,00\n",
         encoding="utf-8-sig",
     )
     res = run_statement_pipeline(
@@ -268,7 +268,7 @@ def test_g_masked_credit_card_payment_maps_to_300(tmp_path: Path) -> None:
     )
     wb = load_workbook(res.luca_output_path)
     ws = wb[wb.sheetnames[0]]
-    assert ws.cell(row=3, column=4).value == "300.01.6321"
+    assert ws.cell(row=3, column=4).value == "300.01.1234"
 
 
 def test_h_fx_exchange_description_matches_masked_102_with_own_rate(tmp_path: Path) -> None:

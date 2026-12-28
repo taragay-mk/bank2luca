@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest a new bank profile, rule, or enhancement.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the feature or bank format you would like supported.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Synthetic Example
+      description: Provide synthetic header/row examples if proposing a new bank profile or rule.
+    validations:
+      required: false

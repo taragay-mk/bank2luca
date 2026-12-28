@@ -149,7 +149,7 @@ def test_c_cross_page_description_4dp_amounts_and_masked_iban(
     pdf_path = tmp_path / "finans_ekstre.pdf"
     pdf_path.write_bytes(b"%PDF-1.4 synthetic")
     p1_text = (
-        "IBAN: TR53002060010104930*******\n"
+        "IBAN: TR00002060000000000*******\n"
         "Dönem Başı Devreden Bakiye: 100000.0000\n"
         "Tarih Açıklama Tutar Bakiye\n"
         "10.12.2026 İlk parça -43562.5000 56437.5000"
@@ -188,7 +188,7 @@ def test_c_cross_page_description_4dp_amounts_and_masked_iban(
         [
             AccountInfo(
                 code="102.08.0001",
-                name="Türkiye Finans TR530020600101049301234567",
+                name="Türkiye Finans TR000020600000000001234567",
                 currency="TRY",
                 currency_explicit=True,
             )
