@@ -182,6 +182,19 @@ def _violates_insurance_refund_guard(desc_low: str, code: str, name: str) -> boo
     return code.startswith("679") or "tazminat" in name_low or "hasar" in name_low
 
 
+def _is_invalid_target_account(
+    code: str,
+    name: str,
+    chart: ChartOfAccounts,
+    bank_account_code: str,
+) -> bool:
+    if bank_account_code and code == bank_account_code.strip():
+        return True
+    if is_closed_account(name):
+        return True
+    return len(chart) > 0 and not chart.is_leaf_code(code)
+
+
 def validate_post_llm_decision(
     row: StatementRow,
     decision: MatchDecision,
@@ -193,9 +206,7 @@ def validate_post_llm_decision(
     """LLM önerisini deterministik güvenlik filtrelerinden geçirir; hatalıysa reddeder."""
     code = decision.account_code.strip()
     name = decision.account_name or chart.name_of(code)
-    if is_closed_account(name):
-        return None
-    if len(chart) > 0 and not chart.is_leaf_code(code):
+    if _is_invalid_target_account(code, name, chart, bank_account_code):
         return None
     is_102 = code.startswith("102")
     is_cari_120_320 = code.startswith(("120", "320"))

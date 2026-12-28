@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from bank2luca.chart import ChartOfAccounts
+from bank2luca.llm_guards import validate_post_llm_decision
 from bank2luca.models import AccountInfo, MatchDecision, StatementRow
 from bank2luca.pipeline import _partition_reversal_pairs, _validate_post_llm_decision
 from bank2luca.rules_engine import match_generic_accounting_rule, match_self_company_virman
@@ -428,3 +429,78 @@ def test_contiguous_own_company_strip_try_currency_tiebreak_and_mid_truncation()
         own_company_name=own,
     )
     assert dec_trunc is not None and dec_trunc.account_code == "120.04.0001"
+
+
+def test_post_llm_rejects_self_bank_account_code() -> None:
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="102.01.0001", name="Örnek Banka Vadesiz TL", currency="TRY"),
+            AccountInfo(code="102.01.0002", name="Örnek Banka Vadesiz USD", currency="USD"),
+        ]
+    )
+    row = StatementRow(
+        row_index=1,
+        txn_date=date(2026, 9, 10),
+        amount=Decimal("2500.00"),
+        direction="in",
+        currency="TRY",
+        description="Gelen havale transferi",
+    )
+    self_decision = MatchDecision(
+        account_code=" 102.01.0001 ",
+        account_name="Örnek Banka Vadesiz TL",
+        source="llm",
+        confidence=0.95,
+        reason="Kendi hesabı",
+    )
+    assert (
+        validate_post_llm_decision(
+            row,
+            self_decision,
+            chart,
+            bank_account_code="102.01.0001",
+        )
+        is None
+    )
+
+
+def test_partner_prefixes_and_professional_title_stop_words() -> None:
+    chart = ChartOfAccounts(
+        [
+            AccountInfo(code="331.01.0001", name="Ornek Ortak Demir", currency="TRY"),
+            AccountInfo(code="159.01.0001", name="Av.Ali Yılmaz", currency="TRY"),
+            AccountInfo(code="131.01.0001", name="Selin Kaya", currency="TRY"),
+            AccountInfo(code="431.01.0001", name="Burak Deniz", currency="TRY"),
+            AccountInfo(code="320.01.0001", name="SMMM Ahmet Örnek", currency="TRY"),
+        ]
+    )
+
+    partner_331 = chart.match_counterpart(
+        "ORNEK ORTAK DEMİR borç ödemesi",
+        direction="out",
+    )
+    assert partner_331 is not None and partner_331.account_code == "331.01.0001"
+
+    lawyer_159 = chart.match_counterpart(
+        "Ali Yılmaz vekalet avansı",
+        direction="out",
+    )
+    assert lawyer_159 is not None and lawyer_159.account_code == "159.01.0001"
+
+    partner_131 = chart.match_counterpart(
+        "Selin Kaya havale",
+        direction="out",
+    )
+    assert partner_131 is not None and partner_131.account_code == "131.01.0001"
+
+    partner_431 = chart.match_counterpart(
+        "Burak Deniz transfer",
+        direction="in",
+    )
+    assert partner_431 is not None and partner_431.account_code == "431.01.0001"
+
+    smmm_320 = chart.match_counterpart(
+        "Ahmet Örnek müşavirlik bedeli",
+        direction="out",
+    )
+    assert smmm_320 is not None and smmm_320.account_code == "320.01.0001"
