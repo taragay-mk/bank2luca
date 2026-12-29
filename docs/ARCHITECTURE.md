@@ -11,11 +11,11 @@
 | **Runtime dependencies** | 4 only: `openpyxl>=3.1`, `httpx>=0.27`, `rich>=13.7`, `pdfplumber>=0.11` (**zero `pandas`**) |
 | **Production code** | **32 `.py` modules** · **13,971 raw lines** (**12,428 SLOC**) in [`src/bank2luca/`](../src/bank2luca/) |
 | **Embedded assets** | **11 TOML files** · **720 lines** (9 bank profiles, `default_rules.toml`, 70-bank TCMB 2026 registry) |
-| **Test suite** | **34 `.py` files** · **10,554 lines** + **5 golden JSON snapshots** (478 lines) · **230 tests / 91% line coverage** |
-| **Docs & config** | ~1,864 lines (`docs/index.html`: 1,233; `CHANGELOG.md`: 195; `README.md`: 165; `PORTABILITY.md`: 119; config/CI: 152) |
+| **Test suite** | **34 `.py` files** (**32 `test_*.py`** + 2 golden helpers) · **10,554 lines** + **5 golden JSON snapshots** (478 lines) · **230 tests / 91% line coverage** |
+| **Docs & config** | 1,956 lines excl. architecture docs (`docs/index.html`: 1,235; `CHANGELOG.md`: 241; `README.md`: 169; `PORTABILITY.md`: 119; config/CI & policy: 192) |
 | **Dependency graph** | Strict DAG (**0 circular imports**); McCabe complexity hard-locked at **`C901 <= 10`** in [`pyproject.toml`](../pyproject.toml) |
 | **Arithmetic model** | Exact `Decimal` (`TWO_DP = 0.01`, `ROUND_HALF_UP`); zero floating-point money calculations |
-| **State & tenancy** | Directory-scoped isolation (`1 folder = 1 company`); JSON state (`data/memory.json`, `data/accounts_cache.json`), POSIX `0600`, SHA-256 idempotency |
+| **State & tenancy** | Directory-scoped isolation (`1 folder = 1 company`); JSON state (`data/memory.json`, `data/accounts_cache.json`), POSIX `0600`; SHA-256 skips unchanged input files only (overlapping statements rely on ledger & prior-output matching, and `--force` disables prior-output filtering for all statements in that run) |
 | **CI matrix** | Ubuntu (Python 3.11, 3.12 w/ coverage, 3.13) + Windows 11 (Python 3.12) in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 
 ---
@@ -118,9 +118,9 @@ flowchart TD
   - `tcmb_banks.toml` — 422 lines (70 banks)
   - `rules/default_rules.toml` — 112 lines (role-based portable defaults, zero hardcoded client sub-accounts)
   - 9 bank profiles — 186 lines combined (`standard`, `signed_amount`, `pdf_digital`, `akbank_csv`, `akpos_csv`, `garanti_xlsx`, `isbank_xlsx`, `qnb_xlsx`, `vakifbank_xlsx`)
-- **Tests (`tests/`, 10,554 `.py` lines + 478 JSON lines)**:
-  - 28 unit/integration/regression test modules (largest: `test_virman_and_cross_index.py` at 707 lines, `test_llm_guards_and_counterpart.py` at 506 lines, `test_pdf_reader.py` at 493 lines)
-  - Pure-Python golden E2E suite ([`tests/golden/builders.py`](../tests/golden/builders.py), 244 lines + [`tests/test_golden_e2e.py`](../tests/test_golden_e2e.py), 171 lines + 5 JSON snapshots, 478 lines) — **zero binary fixtures** — covering `TRY XLSX`, `EUR XLSX` (seeded TCMB cache), `CP1254` multiline `CRLF CSV`, multi-page `PDF`, and `420`-row multi-sheet `AKPOS`.
+- **Tests (`tests/`, 34 `.py` files / 10,554 lines + 478 JSON lines)**:
+  - **32 `test_*.py` modules** (31 unit/integration/regression modules + `test_golden_e2e.py`; largest: `test_virman_and_cross_index.py` at 707 lines, `test_v0611_booked_and_reversal_safety.py` at 555 lines, `test_llm_guards_and_counterpart.py` at 506 lines, `test_pdf_reader.py` at 493 lines)
+  - 2 golden helper modules (`tests/golden/__init__.py`, [`tests/golden/builders.py`](../tests/golden/builders.py), 244 lines) + 5 JSON snapshots (478 lines) — **zero binary fixtures** — covering `TRY XLSX`, `EUR XLSX` (seeded TCMB cache), `CP1254` multiline `CRLF CSV`, multi-page `PDF`, and `420`-row multi-sheet `AKPOS`.
 
 ---
 
@@ -157,3 +157,11 @@ Every transaction traverses a strict **deterministic-first** cascade (LLM is str
 
 - **Hotspot module size**: `booked_ledger.py` (1,067 lines), `pipeline.py` (1,062 lines), `cli.py` (1,014 lines), `accounting_rules.py` (881 lines), and `chart.py` (863 lines) stay readable under `C901 <= 10`, though `pipeline.py` (15 internal deps) and `cli.py` (17 internal deps) naturally concentrate orchestration coupling.
 - **No external DB / single-user concurrency**: JSON files (`memory.json`, `accounts_cache.json`) are atomic per write and ideal for local `1 folder = 1 company` SMMM workflows, but are not designed for concurrent multi-writer server execution.
+
+> [!WARNING]
+> **Known Limits**
+>
+> 1. **Yellow `booked` rows are not posted:** A flagged `booked` row is excluded from the generated `*_luca*.xlsx` voucher file; the reviewer must cross-check it against the bank statement and post any genuine missing payment manually in Luca.
+> 2. **Real Luca round trip pending:** Post-import matching has been verified against simulated ledger exports and has not yet been confirmed with a live Luca MMP import/export round trip.
+> 3. **`--force` overlap risk:** Running with `--force` disables prior-output filtering across all statements in that run, which can double-post overlapping statements.
+> 4. **POSIX `0600` scope:** Restrictive `0600` permissions apply to atomically written JSON state files (`data/memory.json`, `data/accounts_cache.json`), not to generated Excel outputs (`*_luca*.xlsx`, `Inceleme_Raporu.xlsx`), which also contain counterparty details.

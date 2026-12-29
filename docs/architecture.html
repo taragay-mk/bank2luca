@@ -481,10 +481,10 @@
             <tr><td><strong>Runtime dependencies</strong></td><td>4 only: <code>openpyxl&gt;=3.1</code>, <code>httpx&gt;=0.27</code>, <code>rich&gt;=13.7</code>, <code>pdfplumber&gt;=0.11</code> (<strong>zero <code>pandas</code></strong>)</td></tr>
             <tr><td><strong>Production code</strong></td><td><strong>32 <code>.py</code> modules</strong> · <strong>13,971 raw lines</strong> (<strong>12,428 SLOC</strong>) in <code>src/bank2luca/</code></td></tr>
             <tr><td><strong>Embedded assets</strong></td><td><strong>11 TOML files</strong> · <strong>720 lines</strong> (9 bank profiles, <code>default_rules.toml</code>, 70-bank TCMB 2026 registry)</td></tr>
-            <tr><td><strong>Test suite</strong></td><td><strong>34 <code>.py</code> files</strong> · <strong>10,554 lines</strong> + <strong>5 golden JSON snapshots</strong> (478 lines) · <strong>230 tests / 91% coverage</strong></td></tr>
-            <tr><td><strong>Docs &amp; config</strong></td><td>~1,864 lines (<code>docs/index.html</code>: 1,233; <code>CHANGELOG.md</code>: 195; <code>README.md</code>: 165; <code>PORTABILITY.md</code>: 119; config/CI: 152)</td></tr>
+            <tr><td><strong>Test suite</strong></td><td><strong>34 <code>.py</code> files</strong> (<strong>32 <code>test_*.py</code></strong> + 2 golden helpers) · <strong>10,554 lines</strong> + <strong>5 golden JSON snapshots</strong> (478 lines) · <strong>230 tests / 91% coverage</strong></td></tr>
+            <tr><td><strong>Docs &amp; config</strong></td><td>1,956 lines excl. architecture docs (<code>docs/index.html</code>: 1,235; <code>CHANGELOG.md</code>: 241; <code>README.md</code>: 169; <code>PORTABILITY.md</code>: 119; config/CI &amp; policy: 192)</td></tr>
             <tr><td><strong>Arithmetic model</strong></td><td>Exact <code>Decimal</code> (<code>TWO_DP = 0.01</code>, <code>ROUND_HALF_UP</code>); zero floating-point money calculations</td></tr>
-            <tr><td><strong>State &amp; tenancy</strong></td><td>Directory-scoped isolation (<code>1 folder = 1 company</code>); JSON state (<code>data/memory.json</code>, <code>data/accounts_cache.json</code>), POSIX <code>0600</code>, SHA-256 idempotency</td></tr>
+            <tr><td><strong>State &amp; tenancy</strong></td><td>Directory-scoped isolation (<code>1 folder = 1 company</code>); JSON state (<code>data/memory.json</code>, <code>data/accounts_cache.json</code>), POSIX <code>0600</code>; SHA-256 skips unchanged input files only (overlapping statements rely on ledger &amp; prior-output matching, and <code>--force</code> disables prior-output filtering for all statements in that run)</td></tr>
             <tr><td><strong>CI matrix</strong></td><td>Ubuntu (Python 3.11, 3.12 w/ coverage, 3.13) + Windows 11 (Python 3.12) in <code>.github/workflows/ci.yml</code></td></tr>
           </tbody>
         </table>
@@ -678,9 +678,9 @@
           </ul>
         </div>
         <div class="card">
-          <h4>Test Suite (10,554 .py lines + 478 JSON lines)</h4>
+          <h4>Test Suite (34 .py files / 10,554 lines + 478 JSON lines)</h4>
           <ul>
-            <li><strong>29 test modules</strong> (incl. <code>test_v0611_booked_and_reversal_safety.py</code> with 11 regression tests for dedup, ordering, deterministic IDs, ties, reworded/unpaired overlap, and layering)</li>
+            <li><strong>32 <code>test_*.py</code> modules</strong> (31 unit/integration/regression + <code>test_golden_e2e.py</code>, incl. <code>test_v0611_booked_and_reversal_safety.py</code> with 11 regression tests)</li>
             <li><strong>Golden E2E suite</strong> — pure-Python <code>builders.py</code> (244L) + <code>test_golden_e2e.py</code> (171L) + 5 JSON snapshots (478L), <strong>zero binary fixtures</strong></li>
             <li>Covers <code>TRY XLSX</code>, <code>EUR XLSX</code>, <code>CP1254 CRLF CSV</code>, multi-page <code>PDF</code>, and 420-row multi-sheet <code>AKPOS</code></li>
           </ul>
@@ -754,7 +754,7 @@
 
     <section id="assessment">
       <h2>6. Architect's Assessment: Strengths &amp; Trade-Offs</h2>
-      <p class="section-sub">Balanced view of design quality, operational boundaries, and minor follow-up opportunities.</p>
+      <p class="section-sub">Balanced view of design quality, operational boundaries, and follow-up opportunities.</p>
       <div class="grid-2">
         <div class="card">
           <h4>Strengths</h4>
@@ -772,6 +772,15 @@
             <li><strong>Single-user concurrency:</strong> Atomic JSON state (<code>memory.json</code>, <code>accounts_cache.json</code>) is ideal for isolated <code>1 folder = 1 company</code> SMMM workflows, not concurrent multi-writer server workloads.</li>
           </ul>
         </div>
+      </div>
+      <div class="card" style="margin-top:18px; background:var(--warn-bg); border-color:var(--warn-border);">
+        <h4 style="color:var(--warn);">Known Limits</h4>
+        <ul style="color:#5c2d0c;">
+          <li><strong>Yellow <code>booked</code> rows are not posted:</strong> A flagged <code>booked</code> row is excluded from the generated <code>*_luca*.xlsx</code> voucher file; the reviewer must cross-check it against the bank statement and post any genuine missing payment manually in Luca.</li>
+          <li><strong>Real Luca round trip pending:</strong> Post-import matching has been verified against simulated ledger exports and has not yet been confirmed with a live Luca MMP import/export round trip.</li>
+          <li><strong><code>--force</code> overlap risk:</strong> Running with <code>--force</code> disables prior-output filtering across all statements in that run, which can double-post overlapping statements.</li>
+          <li><strong>POSIX <code>0600</code> scope:</strong> Restrictive <code>0600</code> permissions apply to atomically written JSON state files (<code>data/memory.json</code>, <code>data/accounts_cache.json</code>), not to generated Excel outputs (<code>*_luca*.xlsx</code>, <code>Inceleme_Raporu.xlsx</code>), which also contain counterparty details.</li>
+        </ul>
       </div>
     </section>
 
