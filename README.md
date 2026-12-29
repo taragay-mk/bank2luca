@@ -90,6 +90,9 @@ Bazı bankalar haftalık, bazıları aylık veya farklı sıklıkta işlendiğin
 - `--include-booked` bayrağı verildiğinde bu ön-eleme kapanır; ancak defter indeksi çapraz `102.*` virman ve parçalı (FAST) grup-toplamı eşleştirmesi için arka planda kullanılmaya devam eder.
 - **Yeniden çalıştırma (`SHA-256` ve `--force`):** Değişmemiş bir ekstre aynı klasörde tekrar çalıştırıldığında `SHA-256` özeti sayesinde otomatik atlanır. `--force` bayrağı ekstreyi yeniden üretir, ancak o çalıştırmadaki **tüm ekstreler için** önceki `output/*_luca*.xlsx` ön-filtresini devre dışı bırakır; örtüşen ekstreler varsa çift kayıt riskini önlemek için yalnızca gerektiğinde kullanın.
 
+> [!WARNING]
+> **İnceleme Gerekli (`EVET`) olarak işaretlenen `booked` satırları için manuel kontrol zorunludur:** Sarı renkle işaretlenmiş `booked` satırları üretilen Luca fiş dosyasına (`*_luca*.xlsx`) **dahil edilmez**. Aynı gün/tutarlı belirsiz eşleşmeler veya defter/önceki çıktı çakışmaları gibi işaretli her `booked` satırı için banka ekstresi ile defter kayıtlarını karşılaştırın; gerçekten eksik olan ödemeleri Luca'ya manuel olarak işleyin. Bu satırlar `Inceleme_Raporu.xlsx` dosyasını açmadan önce fark edilebilmeleri için CLI özetindeki `İnceleme` sayısına dahil edilir ve özet satırı **kalın sarı** ile vurgulanır.
+
 ### Pratik Kullanım İpuçları (Kaynaklar & Ön Kurulum)
 
 1. **Tek şirket klasörüne şunları koyun (`1 klasör = 1 şirket`):**
